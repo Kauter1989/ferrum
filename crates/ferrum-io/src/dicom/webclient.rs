@@ -62,11 +62,7 @@ impl WebClient {
     }
 
     fn agent(&self) -> ureq::Agent {
-        ureq::Agent::config_builder()
-            .timeout_global(Some(self.timeout))
-            .http_status_as_error(false)
-            .build()
-            .into()
+        ureq::Agent::config_builder().timeout_global(Some(self.timeout)).http_status_as_error(false).build().into()
     }
 
     /// Applies basic auth (preferred) or a bearer token to a request.
@@ -114,8 +110,7 @@ impl WebClient {
         let ct = header_content_type(&resp).ok_or(WebError::NotJson)?;
         validate_json_content_type(&ct)?;
         let text = resp.body_mut().read_to_string().map_err(|_| WebError::Body)?;
-        let objects: Vec<DicomJson<InMemDicomObject>> =
-            serde_json::from_str(&text).map_err(|_| WebError::NotJson)?;
+        let objects: Vec<DicomJson<InMemDicomObject>> = serde_json::from_str(&text).map_err(|_| WebError::NotJson)?;
         Ok(objects.into_iter().map(DicomJson::into_inner).collect())
     }
 
@@ -127,9 +122,7 @@ impl WebClient {
         series: &str,
     ) -> Result<Vec<FileDicomObject<InMemDicomObject>>, WebError> {
         let url = format!("{}/studies/{study}/series/{series}", self.base);
-        let req = self
-            .auth(self.agent().get(&url))
-            .header("Accept", "multipart/related; type=\"application/dicom\"");
+        let req = self.auth(self.agent().get(&url)).header("Accept", "multipart/related; type=\"application/dicom\"");
         let mut resp = req.call().map_err(map_ureq_error)?;
         check_status(&resp)?;
         let ct = header_content_type(&resp).ok_or(WebError::NotDicom)?;
@@ -160,10 +153,9 @@ impl WebClient {
             body.extend_from_slice(b"\r\n");
         }
         body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-        let req = self.auth(self.agent().post(&url)).header(
-            "Content-Type",
-            format!("multipart/related; type=\"application/dicom\"; boundary={boundary}"),
-        );
+        let req = self
+            .auth(self.agent().post(&url))
+            .header("Content-Type", format!("multipart/related; type=\"application/dicom\"; boundary={boundary}"));
         let mut resp = req.send(&body[..]).map_err(map_ureq_error)?;
         check_status(&resp)?;
         let ct = header_content_type(&resp).ok_or(WebError::NotJson)?;

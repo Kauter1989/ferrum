@@ -124,9 +124,7 @@ impl DicomWebRepository {
             return Err(RepositoryError::Cancelled);
         }
         let client = self.client(&target.http_base);
-        let objects = client
-            .wado_series(&target.study, &target.series)
-            .map_err(|e| map_web_error(e, &target.host))?;
+        let objects = client.wado_series(&target.study, &target.series).map_err(|e| map_web_error(e, &target.host))?;
         let mut out = Vec::with_capacity(objects.len());
         for obj in objects {
             if progress.is_cancelled() {
