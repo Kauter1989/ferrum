@@ -11,6 +11,7 @@ pub mod series;
 pub mod stow;
 pub mod volumes;
 pub mod web;
+pub(crate) mod webclient;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};

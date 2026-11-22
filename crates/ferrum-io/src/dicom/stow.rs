@@ -7,7 +7,7 @@
 //! criterion 32.2-b). The agent surface (Stage 32, PR 3) wires only the
 //! read-only query/retrieve/verify operations.
 //!
-//! The client is built on `dicom-web`'s STOW API (`store_instances`). It sends
+//! The client is a blocking `ureq` (rustls-with-ring) STOW-RS request. It sends
 //! the de-identified objects of a Stage 31 export ([`super::export`] with
 //! `DicomExportOptions::deid`) and checks the response per instance:
 //! success, warning or failure (PS3.18 §10.5.3, Store Instances Response
@@ -19,11 +19,11 @@ use std::time::Duration;
 use dicom_dictionary_std::tags;
 use dicom_object::mem::InMemDicomObject;
 use dicom_object::FileDicomObject;
-use dicom_web::DicomWebClient;
 use ferrum_domain::{ProgressSink, RepositoryError};
 
 use super::header;
-use super::web::{block_on_pacs, map_web_error, safe_url, split_authority, split_scheme, DEFAULT_TIMEOUT};
+use super::web::{map_web_error, safe_url, split_authority, split_scheme, DEFAULT_TIMEOUT};
+use super::webclient::WebClient;
 
 /// The outcome of one instance in a STOW-RS response (PS3.18 Annex I).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,8 +73,8 @@ impl StowReport {
 /// never an agent command.
 ///
 /// Credentials are configured here, never parsed from a URL. Each operation
-/// blocks on its own current-thread tokio runtime: call it from synchronous
-/// code, not from inside an ambient tokio runtime.
+/// is a blocking HTTP request (ureq) under the configured deadline; call it
+/// from synchronous code.
 #[derive(Debug, Clone)]
 pub struct DicomWebStow {
     basic_auth: Option<(String, String)>,
@@ -113,14 +113,8 @@ impl DicomWebStow {
         self
     }
 
-    fn client(&self, http_base: &str) -> DicomWebClient {
-        let mut client = DicomWebClient::with_single_url(http_base);
-        if let Some((user, pass)) = &self.basic_auth {
-            client.set_basic_auth(user, pass);
-        } else if let Some(token) = &self.bearer_token {
-            client.set_bearer_token(token);
-        }
-        client
+    fn client(&self, http_base: &str) -> WebClient {
+        WebClient::new(http_base.to_string(), self.basic_auth.clone(), self.bearer_token.clone(), self.timeout)
     }
 
     /// Stores de-identified Part 10 objects (e.g. the SEG/SR of a Stage 31
@@ -139,12 +133,7 @@ impl DicomWebStow {
         }
         let (http_base, host) = parse_target(target)?;
         let client = self.client(&http_base);
-        let instances = objects.to_vec();
-        let err_host = host.clone();
-        let response = block_on_pacs(self.timeout, &host, async move {
-            let stream = futures_util::stream::iter(instances);
-            client.store_instances().with_instances(stream).run().await.map_err(|e| map_web_error(e, &err_host))
-        })?;
+        let response = client.stow(objects).map_err(|e| map_web_error(e, &host))?;
         progress.report(1.0, "Stored PACS instances (STOW-RS)");
         Ok(parse_response(&response))
     }
