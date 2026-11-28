@@ -11,21 +11,18 @@
 //! Retrieved data stays in memory; nothing is written to disk. Send-off
 //! (STOW-RS) is host-only and not part of this repository (ADR 0021 §5).
 
-use std::future::Future;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use dicom_core::ops::{AttributeSelector, AttributeSelectorStep};
 use dicom_dictionary_std::tags;
 use dicom_object::mem::InMemDicomObject;
 use dicom_object::{FileDicomObject, Tag};
-use dicom_web::{DicomWebClient, DicomWebError};
 use ferrum_domain::{
     Dims3, LoadedSeries, ProgressSink, RepositoryError, SeriesDescriptor, SeriesMetadata, VolumeRepository,
 };
-use futures_util::StreamExt;
 
 use super::header::{self, SliceHeader};
+use super::webclient::{WebClient, WebError};
 use super::{assemble, series, ScaledProgress};
 
 /// URL scheme of a DICOMweb service over HTTP.
@@ -56,8 +53,8 @@ const INCLUDE_FIELDS: [Tag; 8] = [
 /// with the file readers. Credentials are configured here, never parsed
 /// from a URL (they would leak into logs and error strings).
 ///
-/// Each operation blocks on its own current-thread tokio runtime: call it
-/// from synchronous code, not from inside an ambient tokio runtime.
+/// Each operation is a blocking HTTP request (ureq, rustls-with-ring) under
+/// the configured deadline; call it from synchronous code.
 #[derive(Debug, Clone)]
 pub struct DicomWebRepository {
     basic_auth: Option<(String, String)>,
@@ -96,52 +93,23 @@ impl DicomWebRepository {
         self
     }
 
-    fn client(&self, http_base: &str) -> DicomWebClient {
-        let mut client = DicomWebClient::with_single_url(http_base);
-        if let Some((user, pass)) = &self.basic_auth {
-            client.set_basic_auth(user, pass);
-        } else if let Some(token) = &self.bearer_token {
-            client.set_bearer_token(token);
-        }
-        client
-    }
-
-    /// Blocks on one PACS request under the configured deadline. The
-    /// future maps its own errors; an expired deadline drops the request
-    /// and reports a timeout naming the host only.
-    fn run_request<T>(
-        &self,
-        host: &str,
-        fut: impl Future<Output = Result<T, RepositoryError>>,
-    ) -> Result<T, RepositoryError> {
-        block_on_pacs(self.timeout, host, fut)
+    fn client(&self, http_base: &str) -> WebClient {
+        WebClient::new(http_base.to_string(), self.basic_auth.clone(), self.bearer_token.clone(), self.timeout)
     }
 
     /// One QIDO series query: study-scoped when the URL filters by
     /// StudyInstanceUID, global otherwise.
     fn query_series(&self, url: &PacsUrl) -> Result<Vec<InMemDicomObject>, RepositoryError> {
         let client = self.client(&url.http_base);
-        let mut request = match &url.study_uid {
-            Some(uid) => client.query_series_in_study(uid),
-            None => client.query_series(),
-        };
-        request = request.with_includefields(INCLUDE_FIELDS.to_vec());
-        for (tag, value) in &url.filters {
-            if *tag == tags::STUDY_INSTANCE_UID {
-                continue; // already in the endpoint path
-            }
-            let selector = AttributeSelector::new([AttributeSelectorStep::Tag(*tag)])
-                .ok_or_else(|| RepositoryError::Unsupported("PACS query: bad attribute selector".into()))?;
-            request = request.with_filter(selector, value.clone());
-        }
-        if let Some(limit) = url.limit {
-            request = request.with_limit(limit);
-        }
-        if let Some(offset) = url.offset {
-            request = request.with_offset(offset);
-        }
-        let host = url.host.clone();
-        self.run_request(&url.host, async move { request.run().await.map_err(|e| map_web_error(e, &host)) })
+        let filters: Vec<(Tag, String)> = url
+            .filters
+            .iter()
+            .filter(|(tag, _)| *tag != tags::STUDY_INSTANCE_UID) // already in the endpoint path
+            .cloned()
+            .collect();
+        client
+            .qido_series(url.study_uid.as_deref(), &filters, &INCLUDE_FIELDS, url.limit, url.offset)
+            .map_err(|e| map_web_error(e, &url.host))
     }
 
     /// Retrieves the series' instances (whole Part 10 objects: metadata and
@@ -152,24 +120,22 @@ impl DicomWebRepository {
         expected: u32,
         progress: &dyn ProgressSink,
     ) -> Result<Vec<FileDicomObject<InMemDicomObject>>, RepositoryError> {
+        if progress.is_cancelled() {
+            return Err(RepositoryError::Cancelled);
+        }
         let client = self.client(&target.http_base);
-        let host = target.host.clone();
-        let (study, series) = (target.study.clone(), target.series.clone());
-        self.run_request(&target.host, async move {
-            let stream = client.retrieve_series(&study, &series).run().await.map_err(|e| map_web_error(e, &host))?;
-            let mut stream = Box::pin(stream);
-            let mut objects = Vec::new();
-            while let Some(item) = stream.next().await {
-                if progress.is_cancelled() {
-                    return Err(RepositoryError::Cancelled);
-                }
-                objects.push(item.map_err(|e| map_web_error(e, &host))?);
-                let done = objects.len() as f32;
-                let total = (expected as f32).max(done + 1.0);
-                progress.report((done / total).min(0.95), "Retrieving PACS instances");
+        let objects = client.wado_series(&target.study, &target.series).map_err(|e| map_web_error(e, &target.host))?;
+        let mut out = Vec::with_capacity(objects.len());
+        for obj in objects {
+            if progress.is_cancelled() {
+                return Err(RepositoryError::Cancelled);
             }
-            Ok(objects)
-        })
+            out.push(obj);
+            let done = out.len() as f32;
+            let total = (expected as f32).max(done + 1.0);
+            progress.report((done / total).min(0.95), "Retrieving PACS instances");
+        }
+        Ok(out)
     }
 }
 
@@ -486,67 +452,24 @@ fn parse_retrieval_url(text: &str) -> Result<RetrievalTarget, RepositoryError> {
     })
 }
 
-/// Blocks on one PACS request on a fresh current-thread runtime under
-/// `timeout`. The future maps its own errors; an expired deadline drops the
-/// request (reqwest aborts it) and reports a timeout naming the host only.
-/// Shared by the read-only repository and the host-only STOW client (L23).
-/// Call from synchronous code, not from inside an ambient tokio runtime.
-pub(crate) fn block_on_pacs<T>(
-    timeout: Duration,
-    host: &str,
-    fut: impl Future<Output = Result<T, RepositoryError>>,
-) -> Result<T, RepositoryError> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| RepositoryError::Io(format!("PACS client runtime: {e}")))?;
-    let host = host.to_string();
-    runtime.block_on(async move {
-        match tokio::time::timeout(timeout, fut).await {
-            Ok(result) => result,
-            Err(_) => Err(RepositoryError::Io(format!("{host}: PACS request timed out after {} s", timeout.as_secs()))),
-        }
-    })
-}
-
-/// Maps a `dicom-web` failure to a repository error. Messages name the host
-/// and the failure kind; the request URL (its query may hold identifiers)
+/// Maps a DICOMweb client failure to a repository error. Messages name the
+/// host and the failure kind; the request URL (its query may hold identifiers)
 /// and credentials never appear.
-pub(crate) fn map_web_error(e: DicomWebError, host: &str) -> RepositoryError {
+pub(crate) fn map_web_error(e: WebError, host: &str) -> RepositoryError {
     match e {
-        DicomWebError::RequestFailed { source, .. } => {
-            if source.is_connect() {
-                RepositoryError::Io(format!("{host}: PACS connection failed"))
-            } else if source.is_timeout() {
-                RepositoryError::Io(format!("{host}: PACS request timed out"))
-            } else if source.is_body() || source.is_decode() {
-                RepositoryError::Corrupt(format!("{host}: PACS response body failed"))
+        WebError::Connect => RepositoryError::Io(format!("{host}: PACS connection failed")),
+        WebError::Timeout => RepositoryError::Io(format!("{host}: PACS request timed out")),
+        WebError::Body => RepositoryError::Corrupt(format!("{host}: PACS response body failed")),
+        WebError::Request => RepositoryError::Io(format!("{host}: PACS request failed")),
+        WebError::HttpStatus(code) => {
+            if code == 401 || code == 403 {
+                RepositoryError::Io(format!("{host}: PACS authentication failed (HTTP {code})"))
             } else {
-                RepositoryError::Io(format!("{host}: PACS request failed"))
+                RepositoryError::Io(format!("{host}: PACS returned HTTP {code}"))
             }
         }
-        DicomWebError::HttpStatusFailure { status_code } => {
-            if status_code.as_u16() == 401 || status_code.as_u16() == 403 {
-                RepositoryError::Io(format!("{host}: PACS authentication failed (HTTP {status_code})"))
-            } else {
-                RepositoryError::Io(format!("{host}: PACS returned HTTP {status_code}"))
-            }
-        }
-        DicomWebError::EmptyResponse => RepositoryError::NothingFound,
-        DicomWebError::DeserializationFailed { .. }
-        | DicomWebError::UnexpectedContentType { .. }
-        | DicomWebError::MissingContentTypeHeader
-        | DicomWebError::ContentTypeParseFailed { .. } => {
-            RepositoryError::Corrupt(format!("{host}: PACS response is not DICOM JSON"))
-        }
-        DicomWebError::MultipartReaderFailed { .. }
-        | DicomWebError::UnexpectedMultipartType { .. }
-        | DicomWebError::DicomReaderFailed { .. } => {
-            RepositoryError::Corrupt(format!("{host}: PACS response is not DICOM"))
-        }
-        // The message is dropped: a future dicom-web Display could carry request
-        // detail; the host and the failure kind are all a repository error names.
-        DicomWebError::Other { .. } => RepositoryError::Io(format!("{host}: PACS request failed")),
+        WebError::NotJson => RepositoryError::Corrupt(format!("{host}: PACS response is not DICOM JSON")),
+        WebError::NotDicom => RepositoryError::Corrupt(format!("{host}: PACS response is not DICOM")),
     }
 }
 
@@ -667,10 +590,11 @@ mod tests {
     fn error_text_drops_the_query() {
         // covers 32.1-c: a PatientID in the query never reaches an error
         assert_eq!(safe_url("dicomweb://h/r?PatientID=secret"), "dicomweb://h/r");
-        let err = map_web_error(DicomWebError::EmptyResponse, "pacs.example");
-        assert_eq!(err, RepositoryError::NothingFound);
-        let err = map_web_error(DicomWebError::MissingContentTypeHeader, "pacs.example");
+        let err = map_web_error(WebError::NotJson, "pacs.example");
         assert!(matches!(err, RepositoryError::Corrupt(_)), "{err}");
         assert!(err.to_string().contains("pacs.example"), "{err}");
+        let err = map_web_error(WebError::Connect, "pacs.example");
+        assert!(matches!(err, RepositoryError::Io(_)), "{err}");
+        assert!(!err.to_string().contains("secret"), "{err}");
     }
 }
