@@ -45,7 +45,7 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
         };
-        return view_serve(&workspace, port, cpu);
+        return view_serve(&workspace, port, cpu, config.is_default);
     }
     let (command, params) = match cli.command.to_call() {
         Ok(call) => call,
@@ -94,8 +94,9 @@ fn main() -> ExitCode {
 
 /// `view serve`: prints one JSON line (`url`, `token`, `workspace`,
 /// `backend`) and serves the workspace until Ctrl-C. CLI only, never an MCP
-/// tool (like `gpu hold`).
-fn view_serve(workspace: &std::path::Path, port: u16, cpu: bool) -> ExitCode {
+/// tool (like `gpu hold`). With no operator configuration the line carries the
+/// same warning the agent envelopes give (N1).
+fn view_serve(workspace: &std::path::Path, port: u16, cpu: bool, no_config: bool) -> ExitCode {
     use ferrum_view::{BackendPreference, ServeOptions, Session, ViewServer};
     let preference = if cpu { BackendPreference::Cpu } else { BackendPreference::Auto };
     let session = match Session::open(workspace, preference) {
@@ -112,6 +113,11 @@ fn view_serve(workspace: &std::path::Path, port: u16, cpu: bool) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    let warnings: Vec<&str> = if no_config {
+        vec!["no operator configuration: every path is readable (set FERRUM_AGENT_CONFIG)"]
+    } else {
+        vec![]
+    };
     println!(
         "{}",
         json!({
@@ -120,6 +126,7 @@ fn view_serve(workspace: &std::path::Path, port: u16, cpu: bool) -> ExitCode {
             "expires_in": ferrum_view::TOKEN_TTL.as_secs(),
             "workspace": server.workspace(),
             "backend": server.backend(),
+            "warnings": warnings,
         })
     );
     if std::io::Write::flush(&mut std::io::stdout()).is_err() {

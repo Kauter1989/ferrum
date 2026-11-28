@@ -271,11 +271,9 @@ impl Host {
                     content_type: kind,
                     // A panel served from another origin (a harness) may
                     // import the module, but nothing else of the host is
-                    // open to it.
-                    headers: vec![
-                        ("Cache-Control".into(), "max-age=60".into()),
-                        ("Access-Control-Allow-Origin".into(), "*".into()),
-                    ],
+                    // open to it. Cache-Control is no-store like every answer
+                    // (added in `respond`); no second directive here (N4).
+                    headers: vec![("Access-Control-Allow-Origin".into(), "*".into())],
                     body: bytes,
                 },
                 None => Reply::json(StatusCode(404), json!({ "error": "no such panel file" })),
