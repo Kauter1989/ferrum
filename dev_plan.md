@@ -547,7 +547,7 @@ running engine job.
 
 ---
 
-## Stage 24 — Embeddable viewer widget (`ferrum-ui`) 🚧 (G1 ✅, G2 ✅; PR 2 of 2)
+## Stage 24 — Embeddable viewer widget (`ferrum-ui`) ✅ (G1 ✅, G2 ✅; PRs 1–2 merged, #109)
 
 Medical Harness shows a conversation and FERRUM's viewer in one egui/wgpu
 window ([#69](https://github.com/Kauter1989/ferrum/issues/69); P1 for the
@@ -1347,7 +1347,7 @@ export + docs. Sized with `ferrum-size` at G2.
 
 ## Roadmap
 
-Updated 2026-11-22 (Stage 33 spec, G1 ✅). Order is
+Updated 2026-11-28 (after the 0.5.0 release; Stage 33 spec G1 ✅). Order is
 a proposal; each stage starts with its spec at gate G1. Sizes follow
 `ferrum-size`. Rows marked ✅ are delivered; the rest are upcoming.
 
@@ -1355,7 +1355,7 @@ a proposal; each stage starts with its spec at gate G1. Sizes follow
 
 | # | What | Kind | Why now |
 |---|---|---|---|
-| 1 | Release 0.4.0: Stages 18 and 20, loader warnings (2.7), DICOM in LPS (2.8), lossless HU (18.13) since 0.3.0 | ✅ done (v0.4.0, 2026-11-14) | released; the change set shipped |
+| 1 | Release 0.5.0: PACS/DICOMweb + DIMSE/STOW (32), de-identification + Clean Pixel Data (31), the view everywhere (29), agent view state (28), identifier spans (27), dashboard (30) | ✅ done (v0.5.0, 2026-11-28) | released; the change set shipped |
 | 2 | Field test on the user's machine: Stage 20 on a scanner's Enhanced MR or PET (success metric, 0.01 mm), switch time and VRAM on the GPU; 18.13-f against pyradiomics | field test (`ferrum-field-test`) | the open criteria of Stages 18 and 20 can only be closed there |
 | 3 | Stage 21 — PET quantification (below) | stage, L | from the MR/PET assessment (2026-10-14): without units and SUV a PET study has no usable numbers |
 | 4 | Stage 22 — PET/CT fusion (below) | stage, L, new ADR | the main way PET is read; needs a second volume in `Dataset` and `GpuSink` |
