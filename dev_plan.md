@@ -547,7 +547,7 @@ running engine job.
 
 ---
 
-## Stage 24 — Embeddable viewer widget (`ferrum-ui`) 🚧 (G1 ✅, G2 ✅; PR 2 of 2)
+## Stage 24 — Embeddable viewer widget (`ferrum-ui`) ✅ (G1 ✅, G2 ✅; PRs 1–2 merged, #109)
 
 Medical Harness shows a conversation and FERRUM's viewer in one egui/wgpu
 window ([#69](https://github.com/Kauter1989/ferrum/issues/69); P1 for the
@@ -1269,11 +1269,85 @@ change to the rendering rule (the client feeds the existing reader/viewer).
 | 32.T3 | STOW + agent query/retrieve + privacy | 32.2-a…b, 32.4-a…b | 3 | ✅ merged (#138): STOW host-only + pacs query/retrieve/echo + SSRF allowlist + privacy scan |
 | 32.T4 | Orthanc CI integration + highdicom | 32.5-a…b | 4 | 🚧 code complete (feat/32-orthanc-ci), preflight green (WSL pf32d): Orthanc service container (AGPL, separate) + Rust query/retrieve/open pixel-match & STOW (0008,1190) tag + Python highdicom round-trip; graceful skip verified local, integration verified by CI; G3 pending |
 
+## Stage 33 — Annotation and segment-metadata lineage 📋 (G1 ✅ 2026-11-22)
+
+**Track:** stage. **Mode:** gated (G1 ✅, G2 design, G3 merge).
+**Requested by the user 2026-11-14**, after 0.4.0; spec approved at G1
+2026-11-22. FERRUM manages the visualisation and the annotation list, but
+refining a marked sample leaves no record of *how the markup looked* and
+*how its metadata changed* over time. This stage adds that record — the
+lineage — for every annotation and for segment metadata, and the means to
+browse, query, restore and hand it off. (Drafted as Stage 27 on
+2026-11-14; renumbered to 33 because 27 was taken by the identifier-spans
+stage, PR #110.)
+
+What exists today and stays: each annotation and segment carries
+provenance (author, status, timestamps; Stage 14), the workspace keeps an
+append-only audit log of commands and review decisions, and
+`ferrum-review-revision/1` hashes an item's content so a decision pins
+what was shown (16.7). Change notifications (16.8) report *that* an item
+was revised, not *what* it was before. The lineage complements these: the
+ordered content history of each item, linked to the audit log by the
+revision hash. It does not replace the audit log or the provenance.
+
+Scope (G1 Q1, option b): **all five annotation kinds** (Distance, Angle,
+Polygon/Area, Rect, Text — geometry in in-plane mm) **and segment
+metadata** (name, colour, visibility, opacity, review status). The
+**voxel-mask history of segments is a follow-up stage** — masks are heavy
+(up to millions of voxels per revision) and need a delta storage over
+`LabelEdit`, a different mechanism from the lightweight content snapshots
+here.
+
+| # | User story | Acceptance criteria |
+|---|---|---|
+| 33.1 | As a **reviewer**, I want to see the full history of any annotation — every revision of its geometry and metadata, by whom and when — so that I can judge how a measurement evolved before I confirm it. | [33.1-a] An annotation's lineage is an ordered list of revisions; each records a monotonic number, an RFC 3339 timestamp, the actor (the provenance author), the full content (kind, plane, slice key, points in in-plane mm, name, text, unit, value) and the review status, and the `ferrum-review-revision/1` hash of that content. A scripted sequence of K mutations (create, move, rename, retext, review, delete) yields exactly K+1 reconstructable states, each hash equal to the revision rule. [33.1-b] The desktop shows the revisions oldest→newest for a selected annotation; selecting one renders its geometry on its slice as it was then (the live overlay's invariants: closed outlines, 1–3 px at 1:1 and 8×, dark and bright) and shows the metadata diff against the previous revision (name, text, status, actor, time); a UI test drives it. [33.1-c] A deleted annotation keeps its lineage as a tombstone — the history stays queryable by id while the live list no longer shows it; an id that never existed is `not_found`. |
+| 33.2 | As an **annotator**, I want my edits recorded automatically and to be able to return to an earlier version, so that refinement is safe and auditable without manual bookkeeping. | [33.2-a] Every committed mutation through any path — desktop edit, agent command, host decision channel — appends exactly one lineage entry with the acting identity; a handle drag records one entry on release, not per intermediate tick (system-made states are not history, L6). The same edit through the three paths yields identical entries modulo actor and time (contract test). [33.2-b] Restoring a previous revision appends a new revision with that content; history is append-only — no entry is rewritten or removed by a restore (entries 1..N unchanged, rev N+1 content == rev i). [33.2-c] A review decision is a lineage entry with the new status and reviewer, linked to the audit-log entry by the revision hash (the lineage hash equals the audit's `revision`). |
+| 33.3 | As a **researcher**, I want to hand off the lineage with a dataset, so that a label's evolution is reproducible and auditable outside FERRUM. | [33.3-a] `export bundle --lineage` (opt-in) writes the lineage in a versioned format `ferrum-lineage/1`; export → import into a fresh workspace reproduces the same revisions and hashes (round-trip test); the identifier scan passes on the export. [33.3-b] Without the flag the export is byte-identical to today's (current state only); the workspace always stores the lineage — the flag controls the hand-off, not the record. |
+| 33.4 | As an **agent developer**, I want to query an item's lineage read-only, so that my agent can reason about how a markup changed; and I want the agent's own edits recorded. | [33.4-a] `annotation history -w W <id> [--from N]` returns the ordered revisions in a `ferrum-agent/1` envelope (JSON Schema in `schema.rs`, contract tests, CLI ↔ MCP identical); it mutates nothing and reviews nothing; an unknown id is `not_found`, a tombstoned id returns its history with a deleted marker. [33.4-b] The agent's own annotation edits appear in the lineage with the agent identity from provenance; no command edits or purges lineage (an attempt is `forbidden` or an unknown command). |
+| 33.5 | As an **operator**, I want the lineage to stay local, bounded and fast, so that it does not leak identifiers, grow without limit or slow the workspace. | [33.5-a] Lineage holds no patient identifiers: actors are operator/host-given names as provenance today, geometry is in-plane mm and voxel indices; the identifier scan covers the lineage JSON and its export on a study carrying identifiers. [33.5-b] Storage follows an operator policy: the default keeps every revision; a configurable compaction keeps at least all review-boundary revisions (create, confirm, reject) and the last K per item, and records a marker entry that compaction happened — never a silent drop (L37); a test checks the boundary hashes survive and the marker is present. [33.5-c] Performance (estimates until measured, L13): a workspace with 1 000 annotations × 50 revisions loads in ≤ 2 s, a history query answers in ≤ 50 ms, and a lineage append adds ≤ 5 ms to a save on the reference machine; the benchmark sets the numbers. [33.5-d] Holds for DICOM and NIfTI, anisotropic voxels and a dimension of 1: geometry is stored in the annotation's own in-plane mm with the slice key and the volume key; a reoriented series (2.8) keeps its lineage consistent (the revision hash already uses voxels); tested on an anisotropic phantom and a sagittal series. |
+| 33.6 | As a **reviewer** and **annotator**, I want the same history for a segment's metadata — name, colour, visibility, opacity, review status — so that the evolution of a labelled structure is auditable too (the mask's voxel history is a later stage). | [33.6-a] A segment's metadata lineage is an ordered list of revisions recording number, timestamp, actor, the metadata state (name, colour, visible, opacity, review status) and a content hash; the voxel mask is not part of this lineage. A scripted sequence of metadata edits (rename, recolour, hide, opacity, review) yields reconstructable states; a mask-only edit appends no metadata revision. [33.6-b] A read-only agent command returns a segment's metadata revisions (JSON Schema, contract tests, CLI ↔ MCP identical), parallel to `annotation history`; unknown label is `not_found`, a removed segment keeps a tombstone. [33.6-c] The desktop history view covers segments as it does annotations; a segment review decision links to the audit log by the revision hash. |
+
+**Success metrics:** 100 % round-trip fidelity (hash equality) on a
+scripted 1 000-edit workload across annotations and segment metadata;
+zero identifier leaks in the scan; the 33.5-c latencies measured on the
+reference machine (estimates above until then).
+
+**Out of scope:** the voxel-mask history of segments (a follow-up stage —
+delta storage over `LabelEdit`); cross-workspace lineage merge; real-time
+collaborative editing; lineage of window/render settings (not items);
+DICOM SR export of lineage (SR carries the confirmed current state); a
+per-person login system (actors reuse provenance and the host's `by`).
+
+**Dependencies:** provenance (14), the review revision hash and the host
+decision channel (16.7), change notifications (16.8), the workspace
+format (v2 → v3), multi-volume keys (20), identifier spans (27).
+
+**Size (provisional, at G2):** L/XL — split into PRs: domain model +
+storage → application use cases + agent commands → desktop history view →
+export + docs. Sized with `ferrum-size` at G2.
+
+**Clarifications (G1 ✅ 2026-11-22, user approved the recommendations):**
+- Q1: Scope — A: option (b): all five annotation kinds + segment metadata
+  now; the voxel-mask history is a separate follow-up stage (2026-11-22).
+- Q2: Granularity — A: one entry per committed mutation; a drag recorded
+  once on release (intermediate ticks are system-made, L6) (2026-11-22).
+- Q3: Retention — A: keep every revision by default; an operator
+  compaction always preserves review boundaries (2026-11-22).
+- Q4: Restore — A: in scope, as an append-only new revision (2026-11-22).
+- Q5: Export — A: opt-in `--lineage`; the workspace always stores
+  (2026-11-22).
+- Q6: Relation to the audit log — A: complement, linked by the revision
+  hash, not a replacement (2026-11-22).
+- Q7: Actor identity for desktop edits — A: reuse the provenance author
+  (human) plus an optional operator name, no login (2026-11-22).
+- Q8: Multi-volume — A: lineage keyed by the volume key as items are
+  (consistent with Stage 20) (2026-11-22).
+
 ---
 
 ## Roadmap
 
-Updated 2026-11-16, after the 0.4.0 release (v0.4.0, 2026-11-14). Order is
+Updated 2026-11-28 (after the 0.5.0 release; Stage 33 spec G1 ✅). Order is
 a proposal; each stage starts with its spec at gate G1. Sizes follow
 `ferrum-size`. Rows marked ✅ are delivered; the rest are upcoming.
 
@@ -1281,7 +1355,7 @@ a proposal; each stage starts with its spec at gate G1. Sizes follow
 
 | # | What | Kind | Why now |
 |---|---|---|---|
-| 1 | Release 0.4.0: Stages 18 and 20, loader warnings (2.7), DICOM in LPS (2.8), lossless HU (18.13) since 0.3.0 | ✅ done (v0.4.0, 2026-11-14) | released; the change set shipped |
+| 1 | Release 0.5.0: PACS/DICOMweb + DIMSE/STOW (32), de-identification + Clean Pixel Data (31), the view everywhere (29), agent view state (28), identifier spans (27), dashboard (30) | ✅ done (v0.5.0, 2026-11-28) | released; the change set shipped |
 | 2 | Field test on the user's machine: Stage 20 on a scanner's Enhanced MR or PET (success metric, 0.01 mm), switch time and VRAM on the GPU; 18.13-f against pyradiomics | field test (`ferrum-field-test`) | the open criteria of Stages 18 and 20 can only be closed there |
 | 3 | Stage 21 — PET quantification (below) | stage, L | from the MR/PET assessment (2026-10-14): without units and SUV a PET study has no usable numbers |
 | 4 | Stage 22 — PET/CT fusion (below) | stage, L, new ADR | the main way PET is read; needs a second volume in `Dataset` and `GpuSink` |
@@ -1292,6 +1366,7 @@ a proposal; each stage starts with its spec at gate G1. Sizes follow
 | 9 | Stage 24 PR 2 — widget events and the example host (24.T4–T7, [design](docs/embeddable-viewer.md)) | ✅ done (#109) | — |
 | 10 | Stage 28 — drive the view: `ferrum-view/1` ViewState and agent commands ([#70](https://github.com/Kauter1989/ferrum/issues/70)) | 🚧 in develop (#116 merged); gated | ViewState + agent commands delivered (#116); the gated stage's remainder is in progress |
 | 11 | Stage 29 — the view everywhere: full streaming, the browser panel, hardening | ✅ done (PRs #123, #126, #125, #124, #127, #129, #130) | closes the out-of-scope of Stages 25–26 and the #91 follow-ups |
+| 12 | Stage 33 — annotation and segment-metadata lineage (spec G1 ✅ 2026-11-22) | stage, L/XL, gated | requested by the user after 0.4.0; the content history of every marked sample; G2 design next |
 
 ### Backlog (feature or small, any time)
 
