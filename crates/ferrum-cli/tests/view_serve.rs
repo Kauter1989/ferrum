@@ -93,7 +93,7 @@ fn workspace_with_phantom(root: &std::path::Path) {
     std::fs::create_dir_all(&study).unwrap();
     let nifti = study.join("phantom.nii.gz");
     let dims = Dims3::new(8, 8, 4);
-    let values = vec![100.0; dims.voxel_count() as usize];
+    let values = vec![100.0; dims.voxel_count()];
     let volume = Volume::from_physical(dims, glam::Vec3::ONE, &values).unwrap();
     write_nifti(&volume, &nifti).unwrap();
     let repo = CompositeRepository::default();
