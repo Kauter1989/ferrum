@@ -559,6 +559,34 @@ fn the_panel_module_is_public_code_while_the_data_is_not() {
 }
 
 #[test]
+fn the_panel_answer_carries_a_single_no_store_cache_control() {
+    // covers N4: the panel reply must not add a second Cache-Control directive
+    // (max-age then no-store); every answer is no-store (docs/view-host.md).
+    let f = fixture(false);
+    let server = open(&f);
+    // Place a panel module beside the test executable so the route answers 200.
+    let exe = std::env::current_exe().unwrap();
+    let module = exe.parent().unwrap().join("ferrum_wasm.js");
+    let created = !module.exists();
+    if created {
+        std::fs::write(&module, b"// test panel module").unwrap();
+    }
+    let response = agent().get(format!("{}/panel/ferrum_wasm.js", server.url())).call().unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let cc: Vec<String> = response
+        .headers()
+        .get_all("cache-control")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .map(str::to_owned)
+        .collect();
+    if created {
+        let _ = std::fs::remove_file(&module);
+    }
+    assert_eq!(cc, vec!["no-store".to_owned()], "one no-store directive, not max-age plus no-store");
+}
+
+#[test]
 fn the_panel_may_read_an_authorised_answer_and_nothing_else() {
     // A harness panel lives on another origin, so it needs the CORS header to
     // read the study — but only once it has the token. On a refusal the header
