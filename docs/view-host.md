@@ -60,8 +60,12 @@ Base URL: `http://127.0.0.1:<port>`, printed by `ferrum-cli view serve` on
 stdout as one JSON object before the first request:
 
 ```json
-{"url":"http://127.0.0.1:41234","token":"8f3c…","workspace":"/data/ws/ct1","backend":"gpu"}
+{"url":"http://127.0.0.1:41234","token":"8f3c…","workspace":"/data/ws/ct1","backend":"gpu","warnings":[]}
 ```
+
+`warnings` carries the same notes the agent envelopes give; with no operator
+configuration it holds `"no operator configuration: every path is readable
+(set FERRUM_AGENT_CONFIG)"` (N1).
 
 ### 4.1 Token
 

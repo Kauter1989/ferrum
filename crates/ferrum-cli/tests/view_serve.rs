@@ -83,3 +83,62 @@ fn a_lexical_escape_through_the_root_is_refused() {
     let envelope: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(envelope["error"]["code"], "forbidden", "{text}");
 }
+
+/// A workspace over a small phantom CT, so `view serve` starts and prints its
+/// hello line.
+fn workspace_with_phantom(root: &std::path::Path) {
+    use ferrum_domain::{Dims3, NoProgress, Volume, VolumeRepository};
+    use ferrum_io::{write_nifti, CompositeRepository};
+    let study = root.join("study");
+    std::fs::create_dir_all(&study).unwrap();
+    let nifti = study.join("phantom.nii.gz");
+    let dims = Dims3::new(8, 8, 4);
+    let values = vec![100.0; dims.voxel_count()];
+    let volume = Volume::from_physical(dims, glam::Vec3::ONE, &values).unwrap();
+    write_nifti(&volume, &nifti).unwrap();
+    let repo = CompositeRepository::default();
+    let series = repo.scan(std::slice::from_ref(&nifti), &NoProgress).unwrap();
+    let descriptor = series.first().unwrap().clone();
+    let mut ws = ferrum_io::workspace::Workspace::create(root, &study, &descriptor, "FERRUM test").unwrap();
+    ws.set_modality(Some("CT")).unwrap();
+}
+
+/// Starts `view serve`, reads the hello line, then stops the server.
+fn hello_line(args: &[&str]) -> serde_json::Value {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let mut child = cli().args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut line = String::new();
+    BufReader::new(stdout).read_line(&mut line).unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+    serde_json::from_str(&line).unwrap_or_else(|_| panic!("hello line is JSON: {line}"))
+}
+
+// covers N1: with no operator configuration the hello line warns, like the
+// agent envelopes do.
+#[test]
+fn no_operator_configuration_warns_in_the_hello_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("ws");
+    workspace_with_phantom(&root);
+    let hello = hello_line(&["view", "serve", "-w", root.to_str().unwrap(), "--port", "0", "--cpu"]);
+    let warnings = hello["warnings"].as_array().expect("warnings is an array");
+    assert!(
+        warnings.iter().any(|w| w.as_str().unwrap_or("").contains("no operator configuration")),
+        "the hello line must warn about the missing configuration: {hello}"
+    );
+}
+
+// covers N1: an operator configuration removes the warning.
+#[test]
+fn an_operator_configuration_has_no_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config_with_root(dir.path());
+    let root = dir.path().join("ws").join("ct1");
+    workspace_with_phantom(&root);
+    let hello =
+        hello_line(&["--config", config.to_str().unwrap(), "view", "serve", "-w", "ct1", "--port", "0", "--cpu"]);
+    assert_eq!(hello["warnings"].as_array().unwrap().len(), 0, "{hello}");
+}
