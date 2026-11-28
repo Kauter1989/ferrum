@@ -573,13 +573,8 @@ fn the_panel_answer_carries_a_single_no_store_cache_control() {
     }
     let response = agent().get(format!("{}/panel/ferrum_wasm.js", server.url())).call().unwrap();
     assert_eq!(response.status().as_u16(), 200);
-    let cc: Vec<String> = response
-        .headers()
-        .get_all("cache-control")
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .map(str::to_owned)
-        .collect();
+    let cc: Vec<String> =
+        response.headers().get_all("cache-control").iter().filter_map(|v| v.to_str().ok()).map(str::to_owned).collect();
     if created {
         let _ = std::fs::remove_file(&module);
     }

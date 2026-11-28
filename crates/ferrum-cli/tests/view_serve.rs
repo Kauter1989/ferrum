@@ -107,12 +107,7 @@ fn workspace_with_phantom(root: &std::path::Path) {
 fn hello_line(args: &[&str]) -> serde_json::Value {
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;
-    let mut child = cli()
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = cli().args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let stdout = child.stdout.take().unwrap();
     let mut line = String::new();
     BufReader::new(stdout).read_line(&mut line).unwrap();
@@ -143,9 +138,7 @@ fn an_operator_configuration_has_no_warning() {
     let config = config_with_root(dir.path());
     let root = dir.path().join("ws").join("ct1");
     workspace_with_phantom(&root);
-    let hello = hello_line(&[
-        "--config", config.to_str().unwrap(),
-        "view", "serve", "-w", "ct1", "--port", "0", "--cpu",
-    ]);
+    let hello =
+        hello_line(&["--config", config.to_str().unwrap(), "view", "serve", "-w", "ct1", "--port", "0", "--cpu"]);
     assert_eq!(hello["warnings"].as_array().unwrap().len(), 0, "{hello}");
 }
