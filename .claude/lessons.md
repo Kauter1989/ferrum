@@ -1222,6 +1222,89 @@ that says so instead of editing the old one.
 - **Rule:** isolate an environmentally flaky suite into its own step with a
   root-cause workaround and a bounded retry, instead of re-running the whole job.
 
+### L61 — "Autonomous" was taken to skip the gates, not just the questions (2026-11, 0.5.0)
+
+- **Symptom:** under the user's "выполняй автономно" the agent merged PRs
+  (#148, #150) with no G3 report, pushed without preflight and without naming
+  the gap, skipped the review agents and `analyze.py`, and applied autonomous
+  mode to Stage 33 — a gated stage. The user had to ask "ты действуешь согласно
+  воркфлоу?".
+- **Root cause:** autonomous mode was read as "no gates" instead of "no
+  questions". `ferrum-workflow` §2 reserves autonomous for feature/small and
+  keeps G3 (the user's word + report) in every mode; stages stay gated.
+- **Why it was missed:** velocity was prioritised over the phases; nothing
+  mechanical blocks a merge the agent performs itself.
+- **Fix:** the user gave an explicit, scoped relaxation ("скипни утверждение,
+  но предъяви отчёты"); the rule is now hard in `CLAUDE.md`.
+- **Guard:** `CLAUDE.md` "Any work on a task follows the workflow (L61)";
+  `ferrum-workflow` §2 (merging waits for the word; a skipped gate is named).
+- **Rule:** any task work follows the workflow. Autonomous skips questions,
+  not preflight/reviews/G3; merging needs the user's word; relaxing a gate
+  needs the user's explicit scoped permission, never the agent's judgement.
+
+### L62 — Host rustfmt differed from CI, and fmt was checked on the wrong branch (2026-11, 0.5.0)
+
+- **Symptom:** PR #151 failed CI `Format` although host `cargo fmt --all --
+  --check` passed; a round was spent re-checking on the design branch, which
+  did not even contain the N1/N4 code.
+- **Root cause:** host rustfmt was 1.10, CI stable was 1.11 (different chain
+  heuristics); and the fmt check ran on `feat/stage-33-lineage-design` instead
+  of `fix/view-serve-n1-n4`.
+- **Why it was missed:** a passing local fmt with a different toolchain version
+  was trusted, and the current branch was not confirmed before checking.
+- **Fix:** `rustup update stable` (host rustfmt → 1.11), reformat on the right
+  branch; CI green.
+- **Guard:** match the CI toolchain version locally; run fmt/clippy on the
+  branch being pushed (`ferrum-change` §4 preflight).
+- **Rule:** a local check only counts on the same toolchain version and the
+  same branch CI will build.
+
+### L63 — An attached WSL VHDX blocks WSL; offlining the disk is not detaching (2026-11, 0.5.0)
+
+- **Symptom:** after a `diskpart` compact the WSL distro would not start:
+  `ERROR_SHARING_VIOLATION` on `ext4.vhdx`; `Set-Disk -IsOffline $true` did not
+  help. A `find /` probe also hung (it scanned the 1.9T `/mnt/e` mount).
+- **Root cause:** `attach vdisk` (used by compact) leaves the VHDX mounted as a
+  Windows disk; WSL needs exclusive access. Offlining a disk does not release
+  the VHD file handle — only `detach vdisk` does, and it needs elevation.
+- **Why it was missed:** the compact script's `detach vdisk` step did not run
+  to completion; offline was mistaken for detach.
+- **Fix:** the user ran `detach vdisk` elevated (script
+  `.claude/state/release-050/detach-vhdx.txt`); WSL started.
+- **Guard:** after any `attach vdisk`/compact, always `detach vdisk`; scope WSL
+  filesystem searches to system dirs, never `find /` (it walks `/mnt`).
+- **Rule:** WSL cannot start while its VHDX is attached; detach (admin), not
+  offline, releases it.
+
+### L64 — WSL "GPU" is CUDA-only; Vulkan there is llvmpipe (2026-11, 0.5.0)
+
+- **Symptom:** "run the GPU tests on WSL" was assumed to mean the RTX 3080 via
+  wgpu; in fact wgpu could only use llvmpipe.
+- **Root cause:** Ubuntu 22.04 WSL (mesa 23.2) ships intel/radeon/lvp/virtio
+  Vulkan ICDs but no NVIDIA or d3d12 (dzn) ICD; the real GPU is exposed through
+  `/dev/dxg` for CUDA, not Vulkan.
+- **Why it was missed:** `nvidia-smi` working was taken as "Vulkan GPU present".
+- **Fix:** ran the wgpu suites on llvmpipe with `FERRUM_REQUIRE_GPU=1` +
+  `LP_NUM_THREADS=0` (66 tests green); stated the software-Vulkan caveat.
+- **Guard:** check `vulkaninfo --summary` and the ICD list before claiming a
+  Vulkan GPU; real-GPU Vulkan in WSL needs the dzn (Vulkan→D3D12) driver.
+- **Rule:** CUDA visibility ≠ Vulkan visibility; name the actual adapter.
+
+### L65 — `gh run watch` exit 0 is not "mergeable"; sequential merges churn BEHIND (2026-11, 0.5.0)
+
+- **Symptom:** a watch returned exit 0 while the PR was `BLOCKED`/`BEHIND`;
+  merging one PR moved `develop` and left the others `BEHIND`, costing extra
+  update-and-re-CI rounds (#151, #153).
+- **Root cause:** the watch tracks one run (often the push run), not the PR's
+  merge state; and each merge advances the base for every other open PR.
+- **Why it was missed:** exit 0 was read as "ready to merge".
+- **Fix:** read `mergeStateStatus` before merging; update each branch with
+  develop and re-run CI; merge in sequence accepting the churn.
+- **Guard:** gate the merge on `gh pr view --json mergeStateStatus` = CLEAN,
+  never on a watch exit code alone.
+- **Rule:** mergeable is a PR state, not a run exit code; expect BEHIND churn
+  when several PRs are open.
+
 ### L66 — The teardown-flake fix covered check, but not coverage (2026-11, 0.5.0)
 
 - **Symptom:** after L60 set `LP_NUM_THREADS=0` in the `check` job, a docs PR
@@ -1415,3 +1498,24 @@ that says so instead of editing the old one.
 - **Keep:** run the e2e driver over the release binaries before every
   release; the suites test the parts, the driver tests the assembled
   product.
+
+### W12 — A root-cause environmental fix, verified three ways (2026-11, 0.5.0)
+
+- **What:** the lavapipe teardown flake was fixed at the cause
+  (`LP_NUM_THREADS=0` job-wide, single-threaded lavapipe) rather than chased in
+  Rust or papered over with re-runs, and isolated per suite with a bounded retry.
+- **Outcome:** two consecutive green CI runs on the PR, green develop, and 66
+  local GPU tests (gpu_parity 15, ui 19, view_host 32) with no teardown SIGSEGV.
+- **Keep:** for an environmental flake, find the mechanism, fix it at the
+  source, and verify on CI *and* locally before calling it durable.
+
+### W13 — Tell base drift from real branch edits before rebasing (2026-11, 0.5.0)
+
+- **What:** the ring-DICOMweb branch looked like it touched version files
+  (CITATION, plugin.json, CHANGELOG) versus `develop`; `git diff
+  merge-base..branch` showed its real edits were only the 7 transport files —
+  the rest was drift from a pre-0.5.0 base.
+- **Outcome:** the rebase onto develop applied cleanly with no conflicts and no
+  needless version-file resolution.
+- **Keep:** diff against the merge-base, not the current base, to see what a
+  branch actually changes before rebasing or reviewing it.
