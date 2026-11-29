@@ -1305,6 +1305,22 @@ that says so instead of editing the old one.
 - **Rule:** mergeable is a PR state, not a run exit code; expect BEHIND churn
   when several PRs are open.
 
+### L66 — The teardown-flake fix covered check, but not coverage (2026-11, 0.5.0)
+
+- **Symptom:** after L60 set `LP_NUM_THREADS=0` in the `check` job, a docs PR
+  (#154) still failed CI — in the `coverage` job, same `-p ferrum-view --test
+  view_host` teardown SIGSEGV after all tests ok.
+- **Root cause:** L60 scoped the workaround to one job; `coverage` (and
+  `orthanc`, `bridge`) run the same GPU binaries and were left exposed.
+- **Why it was missed:** the fix was verified on `check` only; the other
+  GPU-running jobs were not enumerated.
+- **Fix:** `LP_NUM_THREADS=0` moved to the workflow-level `env` in `ci.yml`, so
+  every job inherits it.
+- **Guard:** an environmental workaround goes where every affected consumer
+  inherits it (workflow env), not in a single job.
+- **Rule:** when fixing a shared environmental cause, apply it at the scope
+  that covers all consumers, and verify each affected job.
+
 ## What worked
 
 ### W1 — Field test on the user's GPU with a throw-away script (2026-10, Stage 17)
