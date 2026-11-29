@@ -70,7 +70,12 @@ jobs:
       - uses: taiki-e/install-action@cargo-llvm-cov
       - uses: Swatinem/rust-cache@v2
       - name: Coverage (fails below the floor set in the Makefile)
-        run: make coverage-ci | tee coverage.txt
+        # The instrumented GPU binaries (view_host, gpu_parity) can still
+        # SIGSEGV at lavapipe teardown after every test passed (L50/L66/L67);
+        # LP_NUM_THREADS=0 alone does not cover the llvm-cov exit path. Retry
+        # once, like the check job. A failed assertion or a floor breach is a
+        # real defect (L33), not this flake.
+        run: make coverage-ci | tee coverage.txt || make coverage-ci | tee coverage.txt
         shell: bash -o pipefail {0}
       - name: Coverage summary
         if: always()
