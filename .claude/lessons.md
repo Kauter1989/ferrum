@@ -1238,6 +1238,24 @@ that says so instead of editing the old one.
 - **Rule:** when fixing a shared environmental cause, apply it at the scope
   that covers all consumers, and verify each affected job.
 
+### L67 — llvm-cov instrumentation outlives the LP_NUM_THREADS workaround (2026-11, 0.5.0)
+
+- **Symptom:** with `LP_NUM_THREADS=0` workflow-wide (L66), the `coverage` job
+  still SIGSEGV'd in `-p ferrum-view --test view_host` at process exit after all
+  tests ok; the uninstrumented `check` job was green.
+- **Root cause:** `cargo llvm-cov` instruments the test binaries and adds its
+  own exit-time coverage write; the lavapipe teardown race on that exit path is
+  not removed by single-threaded lavapipe alone. `coverage-ci` already excludes
+  the ferrum UI suite (L50) but still runs view_host/gpu_parity instrumented.
+- **Why it was missed:** L60/L66 were verified on the uninstrumented check job;
+  the instrumented coverage path behaves differently.
+- **Fix:** the coverage step retries once (`make coverage-ci || make
+  coverage-ci`), matching the check job's bounded retry.
+- **Guard:** ci.yml coverage step retry; a failed assertion or a coverage-floor
+  breach is still a real defect (L33).
+- **Rule:** an environmental workaround must be verified on every execution
+  path it claims to cover — instrumented and uninstrumented runs differ.
+
 ## What worked
 
 ### W1 — Field test on the user's GPU with a throw-away script (2026-10, Stage 17)
