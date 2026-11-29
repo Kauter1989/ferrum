@@ -181,13 +181,13 @@ fn volumes_open_and_switch_in_one_workspace() {
     manifest_audit_and_refusals(&f);
 }
 
-/// After a switch: the manifest (version 2) and the audit name the volume;
+/// After a switch: the manifest (version 3) and the audit name the volume;
 /// another series is refused.
 fn manifest_audit_and_refusals(f: &Fixture) {
-    // the manifest is version 2 and names the volume; the audit names it too
+    // the manifest is version 3 and names the volume; the audit names it too
     let manifest: Value =
         serde_json::from_str(&std::fs::read_to_string(Path::new(&f.ws).join("workspace.json")).unwrap()).unwrap();
-    assert_eq!(manifest["version"], 2);
+    assert_eq!(manifest["version"], 3);
     assert!(manifest["source"]["volume"].as_str().unwrap().contains("#v="));
     let audit = std::fs::read_to_string(Path::new(&f.ws).join("audit.jsonl")).unwrap();
     assert!(audit.lines().any(|l| l.contains("\"b = 1000\"")), "the audit names the volume");
@@ -246,7 +246,7 @@ fn a_version_1_workspace_opens_as_volume_1() {
     let info = f.ok("study info", json!({}));
     assert_eq!(info["data"]["segments"]["count"], 1, "segments stay");
     let manifest: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(manifest["version"], 2, "now names its volume");
+    assert_eq!(manifest["version"], 3, "now names its volume");
 }
 
 #[test]

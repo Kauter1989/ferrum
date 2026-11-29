@@ -23,6 +23,7 @@ pub mod clip;
 pub mod color;
 pub mod engine;
 pub mod geometry;
+pub mod lineage;
 pub mod mask;
 pub mod provenance;
 pub mod region;

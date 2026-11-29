@@ -18,6 +18,7 @@ pub mod engine_inputs;
 pub mod error;
 pub mod files;
 pub mod identifiers;
+pub mod lineage;
 pub mod nifti;
 pub mod provenance;
 pub mod segments;

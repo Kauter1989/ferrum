@@ -31,18 +31,21 @@ use sha2::{Digest, Sha256};
 use crate::annotations::{read_annotations, write_annotation_report};
 use crate::engine_inputs::{read_engine_inputs, write_engine_inputs, EngineInput};
 use crate::error::IoError;
+use crate::lineage::{compact_entries, entry_from_json, entry_to_json};
 use crate::nifti::{read_label_nifti, write_label_nifti};
 use crate::segments::{read_segments, write_segments};
+use ferrum_domain::lineage::LineageEntry;
 
 pub mod changes;
 
 /// Value of the `format` field of `workspace.json`.
 pub const WORKSPACE_FORMAT: &str = "ferrum-workspace";
-/// Version of the workspace layout: 1, or 2 when the manifest names the
-/// open volume of a multi-volume series (`source.volume`, ADR 0013). A
-/// manifest without a volume is written as version 1, so older FERRUM
-/// versions keep opening it.
-pub const WORKSPACE_VERSION: u32 = 2;
+/// Version of the workspace layout: 1; 2 when the manifest names the open
+/// volume of a multi-volume series (`source.volume`, ADR 0013); 3 adds the
+/// optional content-lineage file `lineage.jsonl` (`ferrum-lineage/1`, Stage
+/// 33). A manifest without a volume is written as version 1, so older FERRUM
+/// versions keep opening it; readers accept every version up to this one.
+pub const WORKSPACE_VERSION: u32 = 3;
 
 /// File names inside a workspace.
 pub mod files {
@@ -64,6 +67,9 @@ pub mod files {
     pub const RENDERS: &str = "renders";
     /// Audit log (JSON lines).
     pub const AUDIT: &str = "audit.jsonl";
+    /// Content lineage of annotations and segment metadata (JSON lines,
+    /// `ferrum-lineage/1`, Stage 33).
+    pub const LINEAGE: &str = "lineage.jsonl";
 }
 
 /// One source file with the size and hash recorded at creation.
@@ -582,6 +588,63 @@ impl Workspace {
             .map(|l| serde_json::from_str(l).map_err(|e| IoError::parse(&path, e)))
             .collect()
     }
+
+    /// Appends one content-lineage entry (`ferrum-lineage/1`, Stage 33).
+    pub fn append_lineage(&self, entry: &LineageEntry) -> Result<(), IoError> {
+        let path = self.path(files::LINEAGE);
+        let mut line =
+            serde_json::to_string(&entry_to_json(entry)).map_err(|e| IoError::invalid(&path, e.to_string()))?;
+        line.push('\n');
+        let mut f =
+            std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| IoError::os(&path, e))?;
+        f.write_all(line.as_bytes()).map_err(|e| IoError::os(&path, e))
+    }
+
+    /// All lineage entries, oldest first; empty when the file is absent.
+    pub fn read_lineage(&self) -> Result<Vec<LineageEntry>, IoError> {
+        let path = self.path(files::LINEAGE);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(IoError::os(&path, e)),
+        };
+        text.lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| {
+                let v: Value = serde_json::from_str(l).map_err(|e| IoError::parse(&path, e))?;
+                entry_from_json(&v).map_err(|e| IoError::invalid(&path, format!("lineage entry: {e}")))
+            })
+            .collect()
+    }
+
+    /// Compacts the lineage (33.5-b): keeps review boundaries and the last
+    /// `keep_last` per item, rewrites the file atomically and appends a
+    /// `compacted` marker listing what went. `None` keeps everything. Returns
+    /// the `(id, rev)` pairs dropped.
+    pub fn compact_lineage(&self, keep_last: Option<usize>) -> Result<Vec<(u64, u64)>, IoError> {
+        let entries = self.read_lineage()?;
+        let (kept, dropped) = compact_entries(&entries, keep_last);
+        if dropped.is_empty() {
+            return Ok(dropped);
+        }
+        let path = self.path(files::LINEAGE);
+        let mut text = String::new();
+        for e in &kept {
+            text.push_str(
+                &serde_json::to_string(&entry_to_json(e)).map_err(|e| IoError::invalid(&path, e.to_string()))?,
+            );
+            text.push('\n');
+        }
+        let marker = LineageEntry::compaction(Timestamp::now(), dropped.clone());
+        text.push_str(
+            &serde_json::to_string(&entry_to_json(&marker)).map_err(|e| IoError::invalid(&path, e.to_string()))?,
+        );
+        text.push('\n');
+        let tmp = path.with_extension("jsonl.tmp");
+        std::fs::write(&tmp, text.as_bytes()).map_err(|e| IoError::os(&tmp, e))?;
+        std::fs::rename(&tmp, &path).map_err(|e| IoError::os(&path, e))?;
+        Ok(dropped)
+    }
 }
 
 /// A workspace as the desktop app's [`ResultStore`]: review decisions are
@@ -756,7 +819,7 @@ mod tests {
     }
 
     #[test]
-    fn the_open_volume_is_kept_with_version_2_only_when_set() {
+    fn the_open_volume_is_kept_with_version_3_only_when_set() {
         // covers 20.3-f
         let f = fixture();
         let mut ws = Workspace::create(&f.root, &f.source, &f.series, "FERRUM test").unwrap();
@@ -766,7 +829,7 @@ mod tests {
         };
         assert_eq!((version(), ws.manifest().source.volume.clone()), (1, None), "single volume: version 1");
         ws.set_volume(Some("1.2.3#v=b1000")).unwrap();
-        assert_eq!(version(), 2);
+        assert_eq!(version(), 3);
         let opened = Workspace::open(&f.root).unwrap();
         assert_eq!(opened.manifest().source.volume.as_deref(), Some("1.2.3#v=b1000"));
         assert_eq!(opened, ws);
@@ -774,9 +837,95 @@ mod tests {
         assert_eq!((version(), Workspace::open(&f.root).unwrap().manifest().source.volume.clone()), (1, None));
         // a newer layout is refused, not misread
         let path = f.root.join(files::MANIFEST);
-        let text = std::fs::read_to_string(&path).unwrap().replace("\"version\": 1", "\"version\": 3");
+        let text = std::fs::read_to_string(&path).unwrap().replace("\"version\": 1", "\"version\": 4");
         std::fs::write(&path, text).unwrap();
         assert!(matches!(Workspace::open(&f.root), Err(IoError::Invalid { .. })));
+    }
+
+    #[test]
+    fn lineage_append_read_and_tombstone() {
+        // covers 33.1-a (k mutations -> k+1 states), 33.1-c (deleted tombstone)
+        use ferrum_domain::lineage::{Actor, AnnotationSnapshot, ItemKind, LineageEvent, LineageState};
+        let f = fixture();
+        let ws = Workspace::create(&f.root, &f.source, &f.series, "FERRUM test").unwrap();
+        assert!(ws.read_lineage().unwrap().is_empty());
+        let snap = |name: &str| {
+            LineageState::Annotation(AnnotationSnapshot {
+                kind: "Distance".into(),
+                axis: 2,
+                slice_index: 1,
+                points_mm: vec![[0.0, 0.0], [3.0, 4.0]],
+                name: name.into(),
+                text: None,
+                status: ReviewStatus::Confirmed,
+            })
+        };
+        let actor = Actor { kind: "human".into(), name: None };
+        ws.append_lineage(
+            &LineageEntry::new(ItemKind::Annotation, 3, 1, Timestamp(1), LineageEvent::Created, snap("A"), "h1".into())
+                .with_actor(actor.clone()),
+        )
+        .unwrap();
+        ws.append_lineage(
+            &LineageEntry::new(ItemKind::Annotation, 3, 2, Timestamp(2), LineageEvent::Revised, snap("B"), "h2".into())
+                .with_actor(actor.clone()),
+        )
+        .unwrap();
+        ws.append_lineage(
+            &LineageEntry::new(ItemKind::Annotation, 3, 3, Timestamp(3), LineageEvent::Deleted, snap("B"), "h3".into())
+                .with_actor(actor),
+        )
+        .unwrap();
+        let log = ws.read_lineage().unwrap();
+        assert_eq!(log.len(), 3, "three mutations, three states");
+        assert_eq!(log[2].event, LineageEvent::Deleted);
+        assert!(log[2].state.is_some(), "a deleted item keeps its last state as a tombstone");
+        assert_eq!(Workspace::open(&f.root).unwrap().read_lineage().unwrap(), log);
+    }
+
+    #[test]
+    fn lineage_compact_rewrites_and_marks() {
+        // covers 33.5-b: compaction keeps boundaries + last K and marks the drop
+        use ferrum_domain::lineage::{Actor, AnnotationSnapshot, ItemKind, LineageEvent, LineageState};
+        let f = fixture();
+        let ws = Workspace::create(&f.root, &f.source, &f.series, "FERRUM test").unwrap();
+        let actor = Actor { kind: "human".into(), name: None };
+        for rev in 1..=6u64 {
+            let event = match rev {
+                1 => LineageEvent::Created,
+                4 => LineageEvent::Reviewed,
+                _ => LineageEvent::Revised,
+            };
+            let state = LineageState::Annotation(AnnotationSnapshot {
+                kind: "Distance".into(),
+                axis: 2,
+                slice_index: 1,
+                points_mm: vec![[0.0, 0.0], [1.0, 1.0]],
+                name: "N".into(),
+                text: None,
+                status: ReviewStatus::Confirmed,
+            });
+            ws.append_lineage(
+                &LineageEntry::new(
+                    ItemKind::Annotation,
+                    3,
+                    rev,
+                    Timestamp(rev as i64),
+                    event,
+                    state,
+                    format!("h{rev}"),
+                )
+                .with_actor(actor.clone()),
+            )
+            .unwrap();
+        }
+        let dropped = ws.compact_lineage(Some(2)).unwrap();
+        assert_eq!(dropped, vec![(3, 2), (3, 3)]);
+        let log = ws.read_lineage().unwrap();
+        let revs: Vec<u64> = log.iter().filter(|e| !e.is_compaction()).map(|e| e.rev).collect();
+        assert_eq!(revs, vec![1, 4, 5, 6]);
+        assert!(log.iter().any(|e| e.is_compaction()), "a compaction marker records the drop");
+        assert_eq!(ws.compact_lineage(None).unwrap(), Vec::<(u64, u64)>::new(), "keep-all drops nothing");
     }
 
     #[test]
@@ -960,7 +1109,7 @@ mod tests {
         assert!(matches!(Workspace::open(&f.root), Err(IoError::Parse { .. })));
         let edits: [(&str, Value); 6] = [
             ("/format", json!("x")),
-            ("/version", json!(3)),
+            ("/version", json!(4)),
             ("/version", json!(0)),
             ("/created", json!("today")),
             ("/source/files/0/sha256", json!("abc")),
