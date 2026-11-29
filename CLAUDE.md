@@ -189,6 +189,16 @@ answers): `ferrum-change` §4.
 
 Start every task with the skill `ferrum-workflow`, adapted from Spec
 Kit.
+
+**Any work on a task follows the workflow (L61).** Pick the track and mode,
+run the phases, and honour the gates — no task is worked "off to the side".
+*Autonomous* mode skips **questions**, not the quality gates: preflight before
+push, the review agents, and the G3 report still apply, and **merging always
+waits for the user's word** (a release or a merge is never self-authorised).
+A gate that could not be run (for example preflight with WSL unavailable) is
+**named in the commit and the PR**, never left unsaid. Relaxing a gate requires
+the user's explicit, scoped permission — not the agent's own judgement.
+
 - **Phases:** specify → clarify → plan → size → tasks → analyze →
   implement → verify → deliver → retro → report.
 - **Tracks:** stage, feature or small.

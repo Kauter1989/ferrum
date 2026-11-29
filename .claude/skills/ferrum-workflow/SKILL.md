@@ -39,7 +39,11 @@ When unsure, size first (`ferrum-size`) and let the size decide. A
 | **Gated** (default for stages) | stage, feature | G1 spec, G2 design (stage only), G3 merge |
 | **Autonomous** (when the user says so, or for a feature they handed over) | feature, small | G3 merge only |
 
-**Autonomous means no questions until the PR is open and green.**
+**Autonomous means no questions until the PR is open and green (L61).**
+It skips questions, **not** the quality gates: preflight before push, the
+review agents and the G3 report still apply, and any task — including a stage —
+follows the workflow. A gate that could not be run is named in the commit and
+the PR.
 - Ambiguities are resolved by the safest reasonable assumption. Each
   assumption is written into the spec's *Clarifications* as `assumed:`
   and repeated in the PR body under *Assumptions*.
