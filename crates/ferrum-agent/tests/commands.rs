@@ -689,3 +689,33 @@ fn review_decision_records_lineage_with_revision_hash() {
     assert_eq!(reviewed["actor"]["name"], "Dr. K. Example");
     assert_eq!(reviewed["hash"].as_str().unwrap().len(), 64);
 }
+
+#[test]
+fn export_bundle_lineage_is_opt_in_and_round_trips() {
+    // covers 33.3-a (round-trip), 33.3-b (default export unchanged)
+    let f = fixture(AgentConfig::default());
+    f.open();
+    f.ok(
+        "annotate add",
+        json!({ "kind": "distance", "plane": "axial", "points": [{ "voxel": [6, 20, 15] }, { "voxel": [22, 20, 15] }], "name": "D" }),
+    );
+    let plain = f.ok("export bundle", json!({}));
+    let names: Vec<String> = plain["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| Path::new(x["path"].as_str().unwrap()).file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert!(!names.contains(&"lineage.jsonl".to_string()), "the default export carries no lineage");
+    let with = f.ok("export bundle", json!({ "lineage": true }));
+    let entry = with["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["path"].as_str().unwrap().ends_with("lineage.jsonl"))
+        .expect("the opt-in export carries lineage.jsonl");
+    let exported = std::fs::read_to_string(Path::new(entry["path"].as_str().unwrap())).unwrap();
+    let source = std::fs::read_to_string(Path::new(&f.ws).join("lineage.jsonl")).unwrap();
+    assert_eq!(exported, source, "the lineage is copied verbatim");
+    assert!(exported.contains("\"created\""), "the history is present");
+}
