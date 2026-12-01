@@ -250,7 +250,13 @@ fn pacs_commands_refuse_disallowed_hosts() {
         let env = agent.run(cmd, &json!({}));
         assert_eq!(env["error"]["code"], "bad_request", "{cmd} should be unknown: {env:#}");
     }
-    assert!(Agent::commands().all(|c| !c.contains("stow") && !c.contains("move") && !c.contains("store")));
+    // send-off verbs are host-only: check the command's verb (last word), not
+    // a substring — `annotate restore`/`segment restore` (Stage 33) are local
+    // lineage mutations, not DICOM send-off.
+    assert!(Agent::commands().all(|c| {
+        let verb = c.split(' ').next_back().unwrap_or(c);
+        !matches!(verb, "stow" | "store" | "move" | "send") && !c.starts_with("stow")
+    }));
 }
 
 #[test]

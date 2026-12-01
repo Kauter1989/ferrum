@@ -422,7 +422,7 @@ fn changed_sources_and_bad_calls_are_reported() {
     let env = f.run("study info", json!({}));
     assert_eq!(env["error"]["code"], "source_changed");
     assert!(env["error"]["hint"].as_str().is_some());
-    assert_eq!(Agent::commands().count(), 44);
+    assert_eq!(Agent::commands().count(), 46);
 }
 
 #[test]
@@ -718,4 +718,34 @@ fn export_bundle_lineage_is_opt_in_and_round_trips() {
     let source = std::fs::read_to_string(Path::new(&f.ws).join("lineage.jsonl")).unwrap();
     assert_eq!(exported, source, "the lineage is copied verbatim");
     assert!(exported.contains("\"created\""), "the history is present");
+}
+
+#[test]
+fn restore_reapplies_a_past_revision_and_appends() {
+    // covers 33.2-b: restore is a new mutation; the history is never rewritten
+    let f = fixture(AgentConfig::default());
+    f.open();
+    let added = f.ok(
+        "annotate add",
+        json!({ "kind": "distance", "plane": "axial", "points": [{ "voxel": [6, 20, 15] }, { "voxel": [22, 20, 15] }], "name": "A" }),
+    );
+    let id = added["annotation"]["id"].as_u64().unwrap();
+    f.ok("annotate rename", json!({ "id": id, "name": "B" }));
+    let before = f.ok("annotation history", json!({ "id": id }))["history"].as_array().unwrap().clone();
+    let restored = f.ok("annotate restore", json!({ "id": id, "rev": 1 }));
+    assert_eq!(restored["annotation"]["name"], "A");
+    assert_eq!(restored["restored_from"]["rev"], 1);
+    let after = f.ok("annotation history", json!({ "id": id }))["history"].as_array().unwrap().clone();
+    assert_eq!(after.len(), before.len() + 1, "restore appends one entry");
+    assert_eq!(after.last().unwrap()["event"], "restored");
+    assert_eq!(after[..before.len()], before[..], "the past entries are unchanged");
+    assert_eq!(f.err("annotate restore", json!({ "id": id, "rev": 99 })), "not_found");
+    // segment metadata restore
+    f.ok("segment threshold", json!({ "seed": { "voxel": [14, 20, 15] }, "min": 50, "max": 150, "name": "S" }));
+    f.ok("segment rename", json!({ "label": 1, "name": "T" }));
+    f.ok("segment restore", json!({ "label": 1, "rev": 1 }));
+    let segs = f.ok("segment list", json!({}));
+    assert_eq!(segs["segments"][0]["name"], "S");
+    let sh = f.ok("segment history", json!({ "label": 1 }))["history"].as_array().unwrap().clone();
+    assert_eq!(sh.last().unwrap()["event"], "restored");
 }

@@ -475,6 +475,14 @@ fn lineage_schema(command: &str) -> Option<(&'static str, Value)> {
             "Metadata history of segments (all, or one label): ordered revisions of name/colour/visibility/opacity/status. Read-only; mask voxels are not stored.",
             obj(json!({ "workspace": workspace(), "label": integer(0, "segment label (optional; all when omitted)") }), &["workspace"]),
         ),
+        "annotate restore" => (
+            "Re-applies a past revision of an annotation as a new mutation (Stage 33): geometry, name and text return to the recorded state; a restored entry is appended, the history is never rewritten. A deleted annotation is re-created under a new id. Only your own annotations.",
+            obj(json!({ "workspace": workspace(), "id": integer(0, "annotation id"), "rev": integer(1, "revision to restore"), "agent": agent() }), &["workspace", "id", "rev"]),
+        ),
+        "segment restore" => (
+            "Re-applies a past metadata revision of a segment as a new mutation (Stage 33): name, colour, visibility and opacity return to the recorded state; the voxel mask and review status are not touched. A deleted segment cannot be restored (mask history is a follow-up). Only segments you created or requested.",
+            obj(json!({ "workspace": workspace(), "label": integer(0, "segment label"), "rev": integer(1, "revision to restore"), "agent": agent() }), &["workspace", "label", "rev"]),
+        ),
         _ => return None,
     })
 }

@@ -186,3 +186,80 @@ pub(crate) fn record_review(study: &Study, item: Item, hash: String, actor: Acto
         .with_actor(actor);
     study.workspace.append_lineage(&entry).map_err(|e| AgentError::internal(e.to_string()))
 }
+
+/// The recorded entry of one revision, or `not_found`.
+fn revision_entry(study: &Study, kind: ItemKind, id: u64, rev: u64) -> Result<LineageEntry, AgentError> {
+    study
+        .workspace
+        .read_lineage()
+        .map_err(|e| AgentError::internal(e.to_string()))?
+        .into_iter()
+        .find(|e| e.item == kind && e.id == id && e.rev == rev && !e.is_compaction())
+        .ok_or_else(|| {
+            AgentError::not_found(format!("no revision {rev} of {} {id}", kind.as_str()))
+                .hint("see annotation history / segment history")
+        })
+}
+
+/// `annotate restore`: re-apply a past revision of an annotation as a new
+/// mutation (33.2-b). A deleted annotation is re-created under a new id. The
+/// history is never rewritten — a `restored` entry is appended.
+pub fn annotation_restore(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
+    let config = ctx.config;
+    let study = ctx.study(p)?;
+    let id = p.u64("id")?.ok_or_else(|| AgentError::bad_request("id is required"))?;
+    let rev = p.u64("rev")?.ok_or_else(|| AgentError::bad_request("rev is required"))?;
+    let entry = revision_entry(study, ItemKind::Annotation, id, rev)?;
+    let Some(LineageState::Annotation(snap)) = entry.state.clone() else {
+        return Err(AgentError::bad_request("the revision carries no annotation state"));
+    };
+    let actor = agent_actor(p);
+    if study.annotations.get(id).is_some() {
+        super::annotate::own_annotation(study, id)?;
+        if !ferrum_domain::lineage::apply_annotation_snapshot(&mut study.annotations, id, &snap) {
+            return Err(AgentError::bad_request("the snapshot cannot be applied"));
+        }
+        study.save_annotations(config)?;
+        record_annotation(study, config, id, LineageEvent::Restored, actor)?;
+        Ok(Output::new(
+            json!({ "annotation": { "id": id, "name": study.annotations.name(id).unwrap_or("") }, "restored_from": { "id": id, "rev": rev } }),
+        ))
+    } else {
+        let axis = ferrum_domain::SliceAxis::from_id(snap.axis)
+            .ok_or_else(|| AgentError::bad_request("the snapshot's plane is unknown"))?;
+        let ann = ferrum_domain::lineage::annotation_from_snapshot(&snap)
+            .ok_or_else(|| AgentError::bad_request("the snapshot cannot be rebuilt"))?;
+        let provenance = super::annotate::agent_provenance(p)?;
+        let new_id = study.annotations.add_with(ferrum_domain::SliceKey::new(axis, snap.slice_index), ann, provenance);
+        study.annotations.rename(new_id, &snap.name);
+        study.save_annotations(config)?;
+        record_annotation(study, config, new_id, LineageEvent::Restored, actor)?;
+        Ok(Output::new(
+            json!({ "annotation": { "id": new_id, "name": study.annotations.name(new_id).unwrap_or("") }, "restored_from": { "id": id, "rev": rev } }),
+        ))
+    }
+}
+
+/// `segment restore`: re-apply a past metadata revision of a segment as a new
+/// mutation (33.2-b). The voxel mask is not stored, so a deleted segment
+/// cannot be restored (mask history is a follow-up).
+pub fn segment_restore(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
+    let config = ctx.config;
+    let study = ctx.study(p)?;
+    let label = p.u64("label")?.ok_or_else(|| AgentError::bad_request("label is required"))?;
+    let label = u8::try_from(label).map_err(|_| AgentError::not_found(format!("unknown segment {label}")))?;
+    let rev = p.u64("rev")?.ok_or_else(|| AgentError::bad_request("rev is required"))?;
+    super::segment::changeable_segment(study, label)?;
+    let entry = revision_entry(study, ItemKind::Segment, u64::from(label), rev)?;
+    let Some(LineageState::Segment(snap)) = entry.state.clone() else {
+        return Err(AgentError::bad_request("the revision carries no segment state"));
+    };
+    if !ferrum_domain::lineage::apply_segment_snapshot(&mut study.segments, label, &snap) {
+        return Err(AgentError::not_found(format!("unknown segment {label}")));
+    }
+    study.save_segments()?;
+    record_segment(study, config, label, LineageEvent::Restored, agent_actor(p))?;
+    Ok(Output::new(
+        json!({ "segment": super::segment::segment_json(study, label), "restored_from": { "label": label, "rev": rev } }),
+    ))
+}

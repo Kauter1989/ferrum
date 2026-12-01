@@ -110,7 +110,7 @@ pub fn list(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
 
 /// Checks that annotation `id` exists and was created by an agent: agents
 /// never change what a person drew or an engine proposed.
-fn own_annotation(study: &Study, id: u64) -> Result<(), AgentError> {
+pub(crate) fn own_annotation(study: &Study, id: u64) -> Result<(), AgentError> {
     match study.annotations.provenance(id) {
         None => Err(AgentError::not_found(format!("unknown annotation {id}")).hint("see annotate list")),
         Some(pv) if !matches!(pv.author, Author::Agent { .. }) => Err(AgentError::new(
