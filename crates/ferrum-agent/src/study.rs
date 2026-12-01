@@ -355,18 +355,7 @@ impl Study {
         let d = volume.dims();
         let annotations = workspace.load_annotations([d.x, d.y, d.z])?.unwrap_or_default();
         let segments = workspace.load_segments(&volume)?.unwrap_or_else(|| SegmentationSet::new(d));
-        let mut h = Sha256::new();
-        let source = &workspace.manifest().source;
-        if source.files.is_empty() {
-            // A PACS source has no local files: the URL identifies it (the
-            // archive is authoritative and each load re-retrieves).
-            h.update(source.path.to_string_lossy().as_bytes());
-        } else {
-            for f in &source.files {
-                h.update(f.sha256.as_bytes());
-            }
-        }
-        let source_sha256 = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        let source_sha256 = workspace.source_sha256();
         Ok(Self {
             workspace,
             volume,

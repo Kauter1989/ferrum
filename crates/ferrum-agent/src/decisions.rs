@@ -30,18 +30,15 @@
 
 use std::path::Path;
 
-use ferrum_domain::analysis::MaskRegion;
 use ferrum_domain::{ReviewStatus, Timestamp};
-use ferrum_io::annotations::annotation_report_json;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 use crate::config::AgentConfig;
 use crate::envelope::{AgentError, ErrorCode};
 use crate::study::{series_key, Study, VolumeCache};
 
 /// Tag of the revision encoding; a change of the encoding changes it.
-pub const REVISION_FORMAT: &str = "ferrum-review-revision/1";
+pub const REVISION_FORMAT: &str = ferrum_domain::lineage::REVISION_FORMAT;
 
 /// File in the workspace whose OS lock serialises decisions.
 const LOCK_FILE: &str = ".decisions.lock";
@@ -255,72 +252,17 @@ fn apply(
 }
 
 /// Feeds `ferrum-review-revision/1` fields: strings length-prefixed (u64 LE),
-/// integers as u64 LE.
-struct Encoder(Sha256);
-
-impl Encoder {
-    fn str(&mut self, s: &str) {
-        self.int(s.len() as u64);
-        self.0.update(s.as_bytes());
-    }
-
-    fn int(&mut self, n: u64) {
-        self.0.update(n.to_le_bytes());
-    }
-
-    fn hex(self) -> String {
-        self.0.finalize().iter().map(|b| format!("{b:02x}")).collect()
-    }
-}
-
+/// integers as u64 LE. The encoding lives in `ferrum-domain` (one
+/// implementation for agent, desktop and hosts, 33.2-a).
 pub(crate) fn item_revision(config: &AgentConfig, study: &Study, item: Item) -> Result<String, AgentError> {
-    let mut h = Encoder(Sha256::new());
-    h.str(REVISION_FORMAT);
-    h.str(&study.source_sha256);
+    let report = study.annotation_report(config);
     let volume = study.open_volume.as_ref().map(|v| v.id.clone()).unwrap_or_default();
-    h.str(&volume);
-    match item {
-        Item::Annotation(id) => {
-            let report = annotation_report_json(&study.annotation_report(config), "");
-            let a = report["annotations"]
-                .as_array()
-                .and_then(|a| a.iter().find(|a| a["id"] == json!(id)))
-                .ok_or_else(|| AgentError::not_found(format!("unknown annotation {id}")))?;
-            h.str("annotation");
-            h.int(id);
-            let text = |k: &str| a[k].as_str().unwrap_or_default().to_owned();
-            for key in ["type", "plane", "name", "text", "unit"] {
-                h.str(&text(key));
-            }
-            h.int(a["slice_index"].as_u64().unwrap_or_default());
-            h.str(&a["value"].as_f64().map_or_else(String::new, |v| format!("{v:.3}")));
-            let points = a["points_voxel"].as_array().cloned().unwrap_or_default();
-            h.int(points.len() as u64);
-            for p in &points {
-                let c = |i: usize| p[i].as_f64().unwrap_or_default();
-                h.str(&format!("{:.3},{:.3},{:.3}", c(0), c(1), c(2)));
-            }
-        }
-        Item::Segment(label) => {
-            let segment = study
-                .segments
-                .segment(label)
-                .ok_or_else(|| AgentError::not_found(format!("unknown segment {label}")))?;
-            h.str("segment");
-            h.int(u64::from(label));
-            h.str(&segment.name);
-            match MaskRegion::of_label(study.segments.labels(), label) {
-                Some(r) => {
-                    for c in r.bx.min.to_array().into_iter().chain(r.bx.max.to_array()) {
-                        h.int(u64::from(c));
-                    }
-                    h.0.update(r.to_u8());
-                }
-                None => h.str("empty"),
-            }
-        }
-    }
-    Ok(h.hex())
+    let domain_item = match item {
+        Item::Annotation(id) => ferrum_domain::ReviewItem::Annotation(id),
+        Item::Segment(label) => ferrum_domain::ReviewItem::Segment(label),
+    };
+    ferrum_domain::lineage::revision_hash(&study.source_sha256, &volume, domain_item, &report, &study.segments)
+        .map_err(AgentError::not_found)
 }
 
 fn check_person(person: &str) -> Result<String, AgentError> {
@@ -355,7 +297,9 @@ mod tests {
     fn the_revision_encoding_is_pinned() {
         // the same fields as a segment's revision; the expected value was computed independently
         // (Python: sha256 over u64-LE length-prefixed strings and u64-LE integers)
-        let mut h = Encoder(Sha256::new());
+        use ferrum_domain::lineage::RevisionEncoder;
+        use sha2::{Digest, Sha256};
+        let mut h = RevisionEncoder(Sha256::new());
         h.str(REVISION_FORMAT);
         h.str(&"ab".repeat(32));
         h.str("");

@@ -113,6 +113,14 @@ impl Viewer {
 
     /// Saves annotations and segments into the open workspace.
     pub fn save_workspace(&mut self) -> Result<(), String> {
+        self.save_workspace_with(None)
+    }
+
+    /// Saves and records the content lineage (33.2-a): every item whose
+    /// content differs from its last recorded revision appends one entry —
+    /// the same record the agent writes. `reviewed` marks the item a person
+    /// just decided on, so its entry is a `reviewed` one naming the person.
+    fn save_workspace_with(&mut self, reviewed: Option<(ReviewItem, Option<String>)>) -> Result<(), String> {
         let (Some(w), Some(d)) = (self.workspace.as_ref(), self.dataset.as_ref()) else {
             return Err("no workspace is open".into());
         };
@@ -127,12 +135,112 @@ impl Viewer {
             }
         };
         w.store.save(&report, segments, &d.volume)?;
+        let entries = self.lineage_entries(&report, segments, reviewed);
+        w.store.append_lineage(&entries)?;
         let saved_segments = self.segments.set.as_ref().map(|s| s.revision());
         if let Some(w) = self.workspace.as_mut() {
             w.saved_annotations = self.annotations.clone();
             w.saved_segments = saved_segments;
         }
         Ok(())
+    }
+
+    /// The lineage entries for the current state against the last recorded
+    /// revisions: created, revised, reviewed or deleted (tombstone). One
+    /// entry per changed item; unchanged items record nothing.
+    fn lineage_entries(
+        &self,
+        report: &AnnotationReport,
+        segments: &ferrum_domain::SegmentationSet,
+        reviewed: Option<(ReviewItem, Option<String>)>,
+    ) -> Vec<ferrum_domain::lineage::LineageEntry> {
+        use ferrum_domain::lineage::{
+            next_rev, revision_hash, Actor, AnnotationSnapshot, ItemKind, LineageEntry, LineageEvent, LineageState,
+            SegmentSnapshot,
+        };
+        let Some(w) = self.workspace.as_ref() else { return Vec::new() };
+        let src = w.store.source_sha256();
+        let vol = w.store.volume().unwrap_or_default();
+        let existing = w.store.lineage().unwrap_or_default();
+        let now = ferrum_domain::Timestamp::now();
+        let mut out = Vec::new();
+        let last = |kind: ItemKind, id: u64| {
+            existing.iter().filter(|e| e.item == kind && e.id == id && !e.is_compaction()).max_by_key(|e| e.rev)
+        };
+        let mut push =
+            |kind: ItemKind, id: u64, item: ReviewItem, state: LineageState, event: LineageEvent, actor: Actor| {
+                let hash = revision_hash(&src, &vol, item, report, segments).unwrap_or_default();
+                let rev = next_rev(&existing, kind, id);
+                out.push(LineageEntry::new(kind, id, rev, now, event, state, hash).with_actor(actor));
+            };
+        // annotations present now
+        for (id, _, _, _) in self.annotations.iter() {
+            let Some(snap) = AnnotationSnapshot::of(&self.annotations, id) else { continue };
+            let prev = last(ItemKind::Annotation, id);
+            let event = match prev {
+                None => LineageEvent::Created,
+                Some(p) if p.event == LineageEvent::Deleted => LineageEvent::Created,
+                Some(p) if p.state.as_ref() == Some(&LineageState::Annotation(snap.clone())) => continue,
+                Some(_) if reviewed.as_ref().is_some_and(|(it, _)| *it == ReviewItem::Annotation(id)) => {
+                    LineageEvent::Reviewed
+                }
+                Some(_) => LineageEvent::Revised,
+            };
+            let actor = match (&event, reviewed.as_ref()) {
+                (LineageEvent::Reviewed, Some((_, by))) => Actor { kind: "human".into(), name: by.clone() },
+                _ => Actor { kind: "human".into(), name: None },
+            };
+            push(ItemKind::Annotation, id, ReviewItem::Annotation(id), LineageState::Annotation(snap), event, actor);
+        }
+        // segments present now
+        for s in segments.segments() {
+            let label = s.label;
+            let Some(snap) = SegmentSnapshot::of(segments, label) else { continue };
+            let prev = last(ItemKind::Segment, u64::from(label));
+            let event = match prev {
+                None => LineageEvent::Created,
+                Some(p) if p.event == LineageEvent::Deleted => LineageEvent::Created,
+                Some(p) if p.state.as_ref() == Some(&LineageState::Segment(snap.clone())) => continue,
+                Some(_) if reviewed.as_ref().is_some_and(|(it, _)| *it == ReviewItem::Segment(label)) => {
+                    LineageEvent::Reviewed
+                }
+                Some(_) => LineageEvent::Revised,
+            };
+            let actor = match (&event, reviewed.as_ref()) {
+                (LineageEvent::Reviewed, Some((_, by))) => Actor { kind: "human".into(), name: by.clone() },
+                _ => Actor { kind: "human".into(), name: None },
+            };
+            push(
+                ItemKind::Segment,
+                u64::from(label),
+                ReviewItem::Segment(label),
+                LineageState::Segment(snap),
+                event,
+                actor,
+            );
+        }
+        // items recorded before but absent now: a deleted tombstone
+        let mut tombstoned: Vec<(ItemKind, u64)> = Vec::new();
+        for e in &existing {
+            if e.is_compaction() || e.event == LineageEvent::Deleted {
+                continue;
+            }
+            let present = match e.item {
+                ItemKind::Annotation => self.annotations.get(e.id).is_some(),
+                ItemKind::Segment => u8::try_from(e.id).map(|l| segments.segment(l).is_some()).unwrap_or(false),
+            };
+            if !present && !tombstoned.contains(&(e.item, e.id)) {
+                tombstoned.push((e.item, e.id));
+                if let Some(state) = e.state.clone() {
+                    let rev = next_rev(&existing, e.item, e.id);
+                    out.push(
+                        LineageEntry::new(e.item, e.id, rev, now, LineageEvent::Deleted, state, String::new())
+                            .with_actor(Actor { kind: "human".into(), name: None }),
+                    );
+                }
+            }
+        }
+        out
     }
 
     /// Annotations and segments waiting for review.
@@ -179,7 +287,7 @@ impl Viewer {
         if let Some(w) = self.workspace.as_ref() {
             let decision = ReviewDecision { item, name, status, by: by.map(str::to_owned) };
             w.store.log(&decision)?;
-            self.save_workspace()?;
+            self.save_workspace_with(Some((item, by.map(str::to_owned))))?;
         }
         Ok(())
     }
