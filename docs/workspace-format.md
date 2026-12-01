@@ -134,7 +134,8 @@ ws/ct1/
 ├── segments.json     # ferrum-segments v1
 ├── engine_inputs.json  # ferrum-engine-inputs v1 (absent when there are none)
 ├── renders/          # images written by the agent interface
-└── audit.jsonl       # one JSON object per line
+├── audit.jsonl       # one JSON object per line
+└── lineage.jsonl     # ferrum-lineage/1, content history (absent when empty)
 ```
 
 ```json
@@ -160,6 +161,13 @@ version 1, and a version 1 manifest of a multi-volume series opens volume
 1. Opening another volume of the series switches `source.volume`;
 annotations and segments stay, because the volumes share the grid.
 Readers that know only version 1 refuse version 2 rather than open the wrong volume.
+
+**Lineage (version 3):** the layout adds the optional `lineage.jsonl`
+(`ferrum-lineage/1`, Stage 33), the content history of annotations and
+segment metadata. A manifest with a volume is written as version 3; readers
+accept every version up to 3. The lineage file is optional like the audit
+log: a workspace without it opens unchanged, and saving an empty lineage
+removes the file.
 
 **Modality:** the manifest may hold `"modality": "CT"`: the modality
 declared for a source that carries none (NIfTI) by `study open
@@ -223,6 +231,37 @@ can refine the object later by replaying them
   ```json
   {"time":"…","command":"review confirm","source":"host","params":{"segment":3,"by":"Dr. K. Example","revision":"9a…","shown_sha256":"5f…"},"ok":true,"source_sha256":"c1…"}
   ```
+
+**Content lineage (Stage 33):** `lineage.jsonl` (`ferrum-lineage/1`) is
+append-only, one JSON object per revision event of an annotation or a
+segment's metadata. It complements the audit log: the audit records commands
+and decisions, the lineage records the item's content over time. The mask
+voxels are a follow-up and are never stored here. See
+[annotation-lineage.md](annotation-lineage.md) and
+[ADR 0022](decisions/0022-annotation-lineage.md).
+
+```json
+{"item":"annotation","id":3,"rev":2,"time":"2026-11-28T12:00:00Z","event":"revised","actor":{"kind":"human","name":null},"volume":null,"state":{"type":"Distance","plane":"axial","axis":2,"slice_index":119,"name":"Nodule A","text":null,"points_mm":[[120.4,98.0],[131.1,107.3]],"status":"proposed"},"hash":"9a…"}
+```
+
+| Field | Meaning |
+|---|---|
+| `item` | `annotation` or `segment` |
+| `id` | annotation id, or segment label |
+| `rev` | monotonic per item, 1-based; `created` is revision 1 |
+| `event` | `created`, `revised`, `reviewed`, `deleted`, `restored`, `compacted` |
+| `actor` | `kind` (`human`/`agent`/`engine`) and an optional operator/host `name` |
+| `volume` | the volume key for a multi-volume series, else `null` |
+| `state` | the full content snapshot (annotation: type/plane/axis/slice/points_mm/name/text/status; segment: name/color/visible/opacity/status); `null` for a `compacted` marker |
+| `hash` | `ferrum-review-revision/1` of the content; links the audit decision |
+| `dropped` | for a `compacted` marker: the `{"id","rev"}` pairs removed |
+
+- A `deleted` entry keeps the last state as a tombstone; the history stays
+  queryable.
+- Compaction keeps every `created`/`reviewed` boundary and the last K per
+  item, rewrites the file atomically and appends a `compacted` marker — never
+  a silent drop.
+- Actor names are operator/host-given; the file passes the identifier scan.
 
 **Change notifications (16.8):** `ferrum_io::workspace::changes` tells
 the agent, the viewer and a host's panels what changed in a workspace.
