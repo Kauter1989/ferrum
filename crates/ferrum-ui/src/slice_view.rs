@@ -165,6 +165,12 @@ fn draw_overlay(
     if let Some(a) = viewer.annotation_preview() {
         draw_annotation(painter, &a, "", &to_screen, PREVIEW_COLOR);
     }
+    // a past revision's geometry, shown as a ghost overlay (Stage 33, 33.1-b)
+    if let Some(p) = viewer.lineage_preview() {
+        if p.key == key {
+            draw_annotation(painter, &p.annotation, &p.label, &to_screen, super::theme::WARN);
+        }
+    }
     let (lo, hi) = view.image_rect(viewport, image_mm);
     let img = Rect::from_min_max(g2e(e2g(rect.min) + lo), g2e(e2g(rect.min) + hi));
     if viewer.view_mode() == ViewMode::Mpr {

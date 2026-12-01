@@ -822,6 +822,91 @@ fn the_history_card_shows_a_segments_revisions() {
     assert!(h.query_by_label("History · Lesion").is_none());
 }
 
+// covers 33.1-b: a past revision's geometry is drawn on its slice
+#[test]
+fn a_past_revision_geometry_is_shown_on_the_slice() {
+    use ferrum_domain::lineage::{Actor, AnnotationSnapshot, ItemKind, LineageEntry, LineageEvent, LineageState};
+    use ferrum_domain::{AnnotationReport, AnnotationSet, NoProgress, Provenance, Timestamp, VolumeRepository};
+    let dir = tempfile::tempdir().unwrap();
+    let src = phantom_file(dir.path());
+    let repo = ferrum_io::CompositeRepository::default();
+    let series = repo.scan(std::slice::from_ref(&src), &NoProgress).unwrap().remove(0);
+    let ws_dir = dir.path().join("ws");
+    let ws = ferrum_io::Workspace::create(&ws_dir, &src, &series, "agent").unwrap();
+    let volume = repo.load(&series, &NoProgress).unwrap().volume;
+    let mut set = AnnotationSet::default();
+    let key = SliceKey::new(SliceAxis::Axial, 2);
+    let id = set.add_with(
+        key,
+        Annotation::Distance { a: glam::Vec2::ZERO, b: glam::Vec2::new(8.0, 0.0) },
+        Provenance::agent(Some("run-7".into()), Timestamp(5)),
+    );
+    set.rename(id, "B");
+    ws.save_annotations(&AnnotationReport::build(src.clone(), Default::default(), &volume, &set), "agent").unwrap();
+    let snap = |name: &str, len: f32| {
+        LineageState::Annotation(AnnotationSnapshot {
+            kind: "Distance".into(),
+            axis: SliceAxis::Axial.id(),
+            slice_index: 2,
+            points_mm: vec![[0.0, 0.0], [len, 0.0]],
+            name: name.into(),
+            text: None,
+            status: ferrum_domain::ReviewStatus::Proposed,
+        })
+    };
+    ws.append_lineage(
+        &LineageEntry::new(
+            ItemKind::Annotation,
+            id,
+            1,
+            Timestamp(1),
+            LineageEvent::Created,
+            snap("A", 4.0),
+            "h1".into(),
+        )
+        .with_actor(Actor { kind: "agent".into(), name: None }),
+    )
+    .unwrap();
+    ws.append_lineage(
+        &LineageEntry::new(
+            ItemKind::Annotation,
+            id,
+            2,
+            Timestamp(2),
+            LineageEvent::Revised,
+            snap("B", 8.0),
+            "h2".into(),
+        )
+        .with_actor(Actor { kind: "agent".into(), name: None }),
+    )
+    .unwrap();
+    let mut app = ViewerApp::new(None, Arc::new(ferrum_io::CompositeRepository::default()), vec![]);
+    app.open_workspace(&ws_dir);
+    app.viewer.wait_idle();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1200.0, 2000.0))
+        .build_ui_state(|ui, app: &mut ViewerApp| app.show(ui, None), app);
+    h.run();
+    h.get_by_label("History of B").click();
+    h.run();
+    h.get_by_label("History · B");
+    // the revisions are newest first; click the oldest (rev 1) hash row
+    let rows: Vec<_> = h.get_all_by_label_contains("· hash").collect();
+    assert_eq!(rows.len(), 2);
+    rows.last().unwrap().click();
+    h.run();
+    let preview = h.state().viewer.lineage_preview().expect("the past geometry is shown");
+    assert_eq!(preview.label, "rev 1");
+    assert_eq!(preview.key, SliceKey::new(SliceAxis::Axial, 2));
+    if let Some(d) = std::env::var_os("FERRUM_SNAPSHOT_DIR").map(PathBuf::from) {
+        std::fs::create_dir_all(&d).unwrap();
+        h.render().expect("render").save(d.join("lineage_ghost_overlay.png")).unwrap();
+    }
+    h.get_by_label("Hide past geometry").click();
+    h.run();
+    assert!(h.state().viewer.lineage_preview().is_none());
+}
+
 // covers 18.4-f
 #[test]
 fn the_metrics_card_explains_an_unknown_image_type_and_recovers_when_it_is_set() {

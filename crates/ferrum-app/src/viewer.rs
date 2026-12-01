@@ -225,6 +225,16 @@ pub struct GpuSyncState {
     segment_colors: Option<(u64, Option<u64>)>,
 }
 
+/// A past revision's geometry shown on its slice as a ghost overlay (33.1-b).
+pub struct LineagePreview {
+    /// The slice the revision was drawn on.
+    pub key: SliceKey,
+    /// The recorded geometry.
+    pub annotation: Annotation,
+    /// Label shown with the geometry (e.g. `rev 2`).
+    pub label: String,
+}
+
 /// The viewer application service.
 pub struct Viewer {
     repo: Arc<dyn VolumeRepository>,
@@ -255,6 +265,8 @@ pub struct Viewer {
     pub pending_text: Option<(SliceKey, Vec2)>,
     workspace: Option<review::WorkspaceSession>,
     pending_workspace: Option<Arc<dyn ferrum_domain::ResultStore>>,
+    /// A past revision's geometry shown on its slice (Stage 33, 33.1-b).
+    lineage_preview: Option<LineagePreview>,
     /// The load warnings of the dataset have not been dismissed yet.
     load_warnings_unseen: bool,
     /// The open series when it holds several volumes.
@@ -289,6 +301,7 @@ impl Viewer {
             pending_text: None,
             workspace: None,
             pending_workspace: None,
+            lineage_preview: None,
             load_warnings_unseen: false,
             series: None,
             volume_cache: volumes::VolumeCache::default(),

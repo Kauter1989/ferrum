@@ -349,4 +349,32 @@ impl Viewer {
             .and_then(|e| e.state)
             .ok_or_else(|| format!("no revision {rev} of {} {id}", kind.as_str()))
     }
+
+    /// Shows a past revision's geometry on its slice as a ghost overlay
+    /// (33.1-b): the view switches to the recorded plane and slice.
+    pub fn show_lineage_preview(&mut self, id: u64, rev: u64) -> Result<(), String> {
+        let state = self.lineage_snapshot(ferrum_domain::lineage::ItemKind::Annotation, id, rev)?;
+        let ferrum_domain::lineage::LineageState::Annotation(snap) = state else {
+            return Err("the revision carries no annotation state".into());
+        };
+        let ann = ferrum_domain::lineage::annotation_from_snapshot(&snap)
+            .ok_or_else(|| "the snapshot cannot be rebuilt".to_string())?;
+        let axis = ferrum_domain::SliceAxis::from_id(snap.axis)
+            .ok_or_else(|| "the snapshot's plane is unknown".to_string())?;
+        let key = ferrum_domain::SliceKey::new(axis, snap.slice_index);
+        self.lineage_preview = Some(super::LineagePreview { key, annotation: ann, label: format!("rev {rev}") });
+        self.slices.axis = axis;
+        self.set_slice_index(axis, key.index);
+        Ok(())
+    }
+
+    /// Hides the past-revision overlay.
+    pub fn clear_lineage_preview(&mut self) {
+        self.lineage_preview = None;
+    }
+
+    /// The past revision currently shown as a ghost overlay, if any.
+    pub fn lineage_preview(&self) -> Option<&super::LineagePreview> {
+        self.lineage_preview.as_ref()
+    }
 }
