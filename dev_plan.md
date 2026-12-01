@@ -1353,7 +1353,7 @@ compaction keeps review boundaries.
 | Task | What | Criteria | PR | State |
 |---|---|---|---|---|
 | 33.T1 | domain entry + io `lineage.jsonl` read/append/compact + workspace v3 | 33.1-a, 33.1-c, 33.2-b, 33.5-a…b, 33.6-a | 1 | ✅ #157 |
-| 33.T2 | app recording/restore + agent `annotation history` / `segment history` | 33.2-a, 33.2-c, 33.4-a…b, 33.6-b | 2 | |
+| 33.T2 | app recording/restore + agent `annotation history` / `segment history` | 33.2-a, 33.2-c, 33.4-a…b, 33.6-b | 2 | ✅ #158 |
 | 33.T3 | UI history view (annotation + segment) | 33.1-b, 33.6-c | 3 | |
 | 33.T4 | export `--lineage` + docs + benchmark | 33.3-a…b, 33.5-c…d | 4 | |
 

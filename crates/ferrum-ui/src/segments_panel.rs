@@ -25,6 +25,8 @@ pub struct SegmentsPanelState {
     pub export_labels: bool,
     /// The segment whose metrics card is open.
     metrics_for: Option<u8>,
+    /// The segment whose history card is open (Stage 33).
+    history_for: Option<u8>,
 }
 
 /// What the user did on one row.
@@ -36,6 +38,7 @@ enum RowAction {
     Opacity(f32),
     Review(ReviewStatus),
     Metrics,
+    History,
     Delete,
 }
 
@@ -97,10 +100,17 @@ pub fn show(ui: &mut egui::Ui, viewer: &mut Viewer, state: &mut SegmentsPanelSta
                 toggle_metrics(viewer, state, label);
                 Ok(())
             }
+            RowAction::History => {
+                state.history_for = if state.history_for == Some(label) { None } else { Some(label) };
+                Ok(())
+            }
             RowAction::Delete => {
                 state.name_edits.remove(&label);
                 if state.metrics_for == Some(label) {
                     state.metrics_for = None;
+                }
+                if state.history_for == Some(label) {
+                    state.history_for = None;
                 }
                 viewer.remove_segment(label)
             }
@@ -110,6 +120,15 @@ pub fn show(ui: &mut egui::Ui, viewer: &mut Viewer, state: &mut SegmentsPanelSta
         }
         if state.metrics_for == Some(label) {
             super::metrics_card::card(ui, viewer, label, &row.segment.name, row.segment.provenance.status);
+        }
+        if state.history_for == Some(label) {
+            super::history_card::card(
+                ui,
+                viewer,
+                ferrum_domain::lineage::ItemKind::Segment,
+                u64::from(label),
+                &row.segment.name,
+            );
         }
     }
     if state.metrics_for.is_none() {
@@ -148,7 +167,7 @@ fn segment_row(ui: &mut egui::Ui, row: &SegmentSummary, state: &mut SegmentsPane
                 action = RowAction::Color(color);
             }
             let buf = state.name_edits.entry(s.label).or_insert_with(|| s.name.clone());
-            let used = ui.min_rect().width() + 3.0 * super::widgets::TOOL + 4.0 * ui.spacing().item_spacing.x;
+            let used = ui.min_rect().width() + 4.0 * super::widgets::TOOL + 5.0 * ui.spacing().item_spacing.x;
             let edit = ui.add(egui::TextEdit::singleline(buf).desired_width((inner_width - used).max(60.0)));
             edit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Segment name"));
             if edit.changed() && !buf.trim().is_empty() {
@@ -164,6 +183,10 @@ fn segment_row(ui: &mut egui::Ui, row: &SegmentSummary, state: &mut SegmentsPane
             let open = state.metrics_for == Some(s.label);
             if tool_button(ui, icon::RULER, &format!("Measure {}", s.name), open).clicked() {
                 action = RowAction::Metrics;
+            }
+            let hist_open = state.history_for == Some(s.label);
+            if tool_button(ui, icon::CLOCK_COUNTER_CLOCKWISE, &format!("History of {}", s.name), hist_open).clicked() {
+                action = RowAction::History;
             }
             if tool_button(ui, icon::TRASH, &format!("Delete {}", s.name), false).clicked() {
                 action = RowAction::Delete;

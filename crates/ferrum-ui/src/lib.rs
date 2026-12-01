@@ -32,6 +32,7 @@ pub use wgpu;
 pub mod ai_panel;
 pub mod events;
 pub mod gpu_bridge;
+pub mod history_card;
 pub mod metrics_card;
 pub mod panels;
 pub mod review_panel;

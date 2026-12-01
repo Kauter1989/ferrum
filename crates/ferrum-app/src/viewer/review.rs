@@ -95,6 +95,13 @@ impl Viewer {
         self.workspace.as_ref().map(|w| w.store.describe())
     }
 
+    /// The content lineage of the open workspace's annotations and segment
+    /// metadata (Stage 33), oldest first; empty when no workspace is open or
+    /// it keeps no lineage.
+    pub fn lineage(&self) -> Vec<ferrum_domain::lineage::LineageEntry> {
+        self.workspace.as_ref().and_then(|w| w.store.lineage().ok()).unwrap_or_default()
+    }
+
     /// `true` if annotations or segments changed since the workspace was
     /// opened or saved.
     pub fn workspace_dirty(&self) -> bool {
