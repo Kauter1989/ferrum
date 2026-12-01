@@ -1555,6 +1555,7 @@ version = "0.5.0"
 dependencies = [
  "clap",
  "ferrum-agent",
+ "ferrum-app",
  "ferrum-domain",
  "ferrum-engines",
  "ferrum-io",
@@ -1571,6 +1572,7 @@ dependencies = [
  "approx",
  "glam",
  "proptest",
+ "sha2",
  "thiserror 2.0.21",
 ]
 
