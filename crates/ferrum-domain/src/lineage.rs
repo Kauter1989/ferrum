@@ -7,7 +7,13 @@
 //! never stored here. The domain defines the record; `ferrum-io` reads,
 //! appends and compacts the file; `ferrum-app` records through one use case.
 
+use crate::analysis::MaskRegion;
+use crate::annotation::{Annotation, AnnotationSet};
 use crate::provenance::{ReviewStatus, Timestamp};
+use crate::report::AnnotationReport;
+use crate::review::ReviewItem;
+use crate::segmentation::SegmentationSet;
+use sha2::{Digest, Sha256};
 
 /// Which kind of item a lineage entry describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -216,6 +222,134 @@ impl LineageEntry {
     pub fn is_compaction(&self) -> bool {
         self.event == LineageEvent::Compacted
     }
+}
+
+impl AnnotationSnapshot {
+    /// The current content of annotation `id`, or `None` when it is absent.
+    /// One implementation for every recording path (33.2-a).
+    pub fn of(set: &AnnotationSet, id: u64) -> Option<Self> {
+        let ann = set.get(id)?;
+        let (kind, pts, text) = match ann {
+            Annotation::Distance { a, b } => ("Distance", vec![*a, *b], None),
+            Annotation::Angle { a, vertex, b } => ("Angle", vec![*a, *vertex, *b], None),
+            Annotation::Polygon { points } => ("Polygon", points.clone(), None),
+            Annotation::Rect { a, b } => ("Rect", vec![*a, *b], None),
+            Annotation::Text { pos, text } => ("Text", vec![*pos], Some(text.clone())),
+        };
+        let key = set.iter().find(|(i, _, _, _)| *i == id).map(|(_, k, _, _)| k)?;
+        let pv = set.provenance(id)?;
+        Some(Self {
+            kind: kind.to_owned(),
+            axis: key.axis,
+            slice_index: key.index,
+            points_mm: pts.iter().map(|v| [v.x, v.y]).collect(),
+            name: set.name(id).unwrap_or("").to_owned(),
+            text,
+            status: pv.status,
+        })
+    }
+}
+
+impl SegmentSnapshot {
+    /// The current metadata of segment `label`, or `None` when it is absent.
+    /// The voxel mask is never part of the snapshot.
+    pub fn of(set: &SegmentationSet, label: u8) -> Option<Self> {
+        let s = set.segment(label)?;
+        Some(Self {
+            name: s.name.clone(),
+            color: s.color,
+            visible: s.visible,
+            opacity: s.opacity,
+            status: s.provenance.status,
+        })
+    }
+}
+
+/// The next revision number for an item (1-based; 1 when it has no history).
+pub fn next_rev(entries: &[LineageEntry], item: ItemKind, id: u64) -> u64 {
+    entries.iter().filter(|e| e.item == item && e.id == id && !e.is_compaction()).map(|e| e.rev).max().unwrap_or(0) + 1
+}
+
+/// Tag of the revision encoding; a change of the encoding changes it.
+pub const REVISION_FORMAT: &str = "ferrum-review-revision/1";
+
+/// Feeds `ferrum-review-revision/1` fields: strings length-prefixed (u64 LE),
+/// integers as u64 LE. Public so the encoding can be pinned by tests.
+pub struct RevisionEncoder(pub Sha256);
+
+impl RevisionEncoder {
+    /// A length-prefixed string field.
+    pub fn str(&mut self, s: &str) {
+        self.int(s.len() as u64);
+        self.0.update(s.as_bytes());
+    }
+
+    /// A u64 little-endian integer field.
+    pub fn int(&mut self, n: u64) {
+        self.0.update(n.to_le_bytes());
+    }
+
+    /// The hex digest of the fields fed so far.
+    pub fn hex(self) -> String {
+        self.0.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    }
+}
+
+/// Rounds to 1e-3 exactly as the annotation JSON does, so the revision
+/// encoding is byte-identical whichever path computes it.
+fn round3(v: f32) -> f64 {
+    (f64::from(v) * 1e3).round() / 1e3
+}
+
+/// The `ferrum-review-revision/1` hash of an item's content — one
+/// implementation for the agent, the desktop and the hosts (33.2-a). The
+/// fields are the same the audit decision carries, so a lineage entry and a
+/// review decision link by this hash.
+pub fn revision_hash(
+    source_sha256: &str,
+    volume_key: &str,
+    item: ReviewItem,
+    report: &AnnotationReport,
+    segments: &SegmentationSet,
+) -> Result<String, String> {
+    let mut h = RevisionEncoder(Sha256::new());
+    h.str(REVISION_FORMAT);
+    h.str(source_sha256);
+    h.str(volume_key);
+    match item {
+        ReviewItem::Annotation(id) => {
+            let a = report.annotations.iter().find(|a| a.id == id).ok_or_else(|| format!("unknown annotation {id}"))?;
+            h.str("annotation");
+            h.int(id);
+            h.str(a.kind);
+            h.str(&a.plane.label().to_lowercase());
+            h.str(&a.name);
+            h.str(a.text.as_deref().unwrap_or_default());
+            h.str(a.unit);
+            h.int(u64::from(a.slice_index));
+            h.str(&a.value.map_or_else(String::new, |v| format!("{:.3}", round3(v))));
+            h.int(a.points_voxel.len() as u64);
+            for p in &a.points_voxel {
+                h.str(&format!("{:.3},{:.3},{:.3}", round3(p.x), round3(p.y), round3(p.z)));
+            }
+        }
+        ReviewItem::Segment(label) => {
+            let segment = segments.segment(label).ok_or_else(|| format!("unknown segment {label}"))?;
+            h.str("segment");
+            h.int(u64::from(label));
+            h.str(&segment.name);
+            match MaskRegion::of_label(segments.labels(), label) {
+                Some(r) => {
+                    for c in r.bx.min.to_array().into_iter().chain(r.bx.max.to_array()) {
+                        h.int(u64::from(c));
+                    }
+                    h.0.update(r.to_u8());
+                }
+                None => h.str("empty"),
+            }
+        }
+    }
+    Ok(h.hex())
 }
 
 #[cfg(test)]

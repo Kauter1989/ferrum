@@ -8,7 +8,6 @@
 use ferrum_domain::lineage::{
     Actor, AnnotationSnapshot, ItemKind, LineageEntry, LineageEvent, LineageState, SegmentSnapshot,
 };
-use ferrum_domain::Annotation;
 use serde_json::{json, Value};
 
 use super::Ctx;
@@ -19,16 +18,7 @@ use crate::study::Study;
 
 /// The next revision number for an item (1-based; 1 when it has no history).
 fn next_rev(study: &Study, item: ItemKind, id: u64) -> u64 {
-    study
-        .workspace
-        .read_lineage()
-        .unwrap_or_default()
-        .iter()
-        .filter(|e| e.item == item && e.id == id && !e.is_compaction())
-        .map(|e| e.rev)
-        .max()
-        .unwrap_or(0)
-        + 1
+    ferrum_domain::lineage::next_rev(&study.workspace.read_lineage().unwrap_or_default(), item, id)
 }
 
 /// The actor recorded for an agent mutation.
@@ -37,36 +27,11 @@ pub(crate) fn agent_actor(p: &Params) -> Actor {
 }
 
 pub(crate) fn annotation_snapshot(study: &Study, id: u64) -> Option<AnnotationSnapshot> {
-    let ann = study.annotations.get(id)?;
-    let (kind, pts, text) = match ann {
-        Annotation::Distance { a, b } => ("Distance", vec![*a, *b], None),
-        Annotation::Angle { a, vertex, b } => ("Angle", vec![*a, *vertex, *b], None),
-        Annotation::Polygon { points } => ("Polygon", points.clone(), None),
-        Annotation::Rect { a, b } => ("Rect", vec![*a, *b], None),
-        Annotation::Text { pos, text } => ("Text", vec![*pos], Some(text.clone())),
-    };
-    let key = study.annotations.iter().find(|(i, _, _, _)| *i == id).map(|(_, k, _, _)| k)?;
-    let pv = study.annotations.provenance(id)?;
-    Some(AnnotationSnapshot {
-        kind: kind.to_owned(),
-        axis: key.axis,
-        slice_index: key.index,
-        points_mm: pts.iter().map(|v| [v.x, v.y]).collect(),
-        name: study.annotations.name(id).unwrap_or("").to_owned(),
-        text,
-        status: pv.status,
-    })
+    AnnotationSnapshot::of(&study.annotations, id)
 }
 
 pub(crate) fn segment_snapshot(study: &Study, label: u8) -> Option<SegmentSnapshot> {
-    let s = study.segments.segment(label)?;
-    Some(SegmentSnapshot {
-        name: s.name.clone(),
-        color: s.color,
-        visible: s.visible,
-        opacity: s.opacity,
-        status: s.provenance.status,
-    })
+    SegmentSnapshot::of(&study.segments, label)
 }
 
 /// Records an annotation revision (created/revised/reviewed). The item must

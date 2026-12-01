@@ -63,6 +63,19 @@ pub trait ResultStore: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Appends content-lineage entries (Stage 33); a store that keeps no
+    /// lineage ignores them.
+    fn append_lineage(&self, entries: &[LineageEntry]) -> Result<(), String> {
+        let _ = entries;
+        Ok(())
+    }
+
+    /// The SHA-256 digest identifying the study's source (the same value the
+    /// agent's `source_sha256` carries); empty when the store keeps none.
+    fn source_sha256(&self) -> String {
+        String::new()
+    }
+
     /// The modality declared for the study, if any: a NIfTI file carries
     /// none, so the person who opens it says what it is. `None` when none
     /// was declared (the source's own modality applies).

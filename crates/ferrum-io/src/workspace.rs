@@ -589,6 +589,22 @@ impl Workspace {
             .collect()
     }
 
+    /// The SHA-256 digest identifying the workspace's source: the file hashes
+    /// in manifest order, or the source path for a PACS source with no local
+    /// files. One implementation for the agent and the desktop (33.2-a).
+    pub fn source_sha256(&self) -> String {
+        let mut h = Sha256::new();
+        let source = &self.manifest().source;
+        if source.files.is_empty() {
+            h.update(source.path.to_string_lossy().as_bytes());
+        } else {
+            for f in &source.files {
+                h.update(f.sha256.as_bytes());
+            }
+        }
+        h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    }
+
     /// Appends one content-lineage entry (`ferrum-lineage/1`, Stage 33).
     pub fn append_lineage(&self, entry: &LineageEntry) -> Result<(), IoError> {
         let path = self.path(files::LINEAGE);
@@ -744,6 +760,17 @@ impl ResultStore for WorkspaceStore {
 
     fn lineage(&self) -> Result<Vec<ferrum_domain::lineage::LineageEntry>, String> {
         self.workspace.read_lineage().map_err(|e| e.to_string())
+    }
+
+    fn append_lineage(&self, entries: &[ferrum_domain::lineage::LineageEntry]) -> Result<(), String> {
+        for e in entries {
+            self.workspace.append_lineage(e).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn source_sha256(&self) -> String {
+        self.workspace.source_sha256()
     }
 }
 
