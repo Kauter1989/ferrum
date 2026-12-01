@@ -422,7 +422,7 @@ fn changed_sources_and_bad_calls_are_reported() {
     let env = f.run("study info", json!({}));
     assert_eq!(env["error"]["code"], "source_changed");
     assert!(env["error"]["hint"].as_str().is_some());
-    assert_eq!(Agent::commands().count(), 42);
+    assert_eq!(Agent::commands().count(), 44);
 }
 
 #[test]
@@ -628,4 +628,64 @@ fn volume_renders_from_standard_views() {
     assert_eq!(f.err("view volume", json!({ "view": "oblique" })), "bad_request");
     // a 3D render has no pixel mapping: pointing into it is refused
     assert_eq!(f.err("probe", json!({ "point": { "render": iso["render"], "pixel": [48, 48] } })), "bad_request");
+}
+
+#[test]
+fn annotation_and_segment_history_record_mutations() {
+    // covers 33.1-a (k mutations -> k+1 states), 33.4-a (history commands),
+    // 33.6-b (segment history); the agent path records (33.2-a, agent).
+    let f = fixture(AgentConfig::default());
+    f.open();
+    assert_eq!(f.ok("annotation history", json!({}))["history"].as_array().unwrap().len(), 0);
+    let added = f.ok(
+        "annotate add",
+        json!({ "kind": "distance", "plane": "axial", "points": [{ "voxel": [6, 20, 15] }, { "voxel": [22, 20, 15] }], "name": "D" }),
+    );
+    let id = added["annotation"]["id"].as_u64().unwrap();
+    let h1 = f.ok("annotation history", json!({ "id": id }))["history"].as_array().unwrap().clone();
+    assert_eq!(h1.len(), 1);
+    assert_eq!((h1[0]["event"].as_str().unwrap(), h1[0]["rev"].as_u64().unwrap()), ("created", 1));
+    assert_eq!(h1[0]["state"]["name"], "D");
+    assert_eq!(h1[0]["hash"].as_str().unwrap().len(), 64, "the entry carries the review-revision hash");
+    f.ok("annotate rename", json!({ "id": id, "name": "D2" }));
+    let h2 = f.ok("annotation history", json!({ "id": id }))["history"].as_array().unwrap().clone();
+    assert_eq!(h2.len(), 2);
+    assert_eq!((h2[1]["event"].as_str().unwrap(), h2[1]["state"]["name"].as_str().unwrap()), ("revised", "D2"));
+    f.ok("annotate delete", json!({ "id": id }));
+    let h3 = f.ok("annotation history", json!({ "id": id }))["history"].as_array().unwrap().clone();
+    assert_eq!(h3.len(), 3);
+    assert_eq!(h3[2]["event"], "deleted");
+    assert!(h3[2]["state"].is_object(), "a deleted item keeps its last state as a tombstone");
+    // segment metadata history
+    f.ok("segment threshold", json!({ "seed": { "voxel": [14, 20, 15] }, "min": 50, "max": 150, "name": "Sphere" }));
+    let sh = f.ok("segment history", json!({}))["history"].as_array().unwrap().clone();
+    assert_eq!(sh.len(), 1);
+    assert_eq!((sh[0]["item"].as_str().unwrap(), sh[0]["event"].as_str().unwrap()), ("segment", "created"));
+    assert_eq!(sh[0]["state"]["name"], "Sphere");
+    assert!(sh[0]["state"].get("voxels").is_none(), "mask voxels are never stored");
+    assert_eq!(f.err("annotation history", json!({ "id": 999 })), "not_found");
+    assert_eq!(f.err("segment history", json!({ "label": 99 })), "not_found");
+}
+
+#[test]
+fn review_decision_records_lineage_with_revision_hash() {
+    // covers 33.2-c: a review decision appends a reviewed entry whose hash is
+    // the item's revision (the same hash the audit decision carries).
+    let config = AgentConfig { allow_harness_confirmation: true, ..AgentConfig::default() };
+    let f = fixture(config);
+    f.open();
+    let added = f.ok(
+        "annotate add",
+        json!({ "kind": "distance", "plane": "axial", "points": [{ "voxel": [6, 20, 15] }, { "voxel": [22, 20, 15] }] }),
+    );
+    let id = added["annotation"]["id"].as_u64().unwrap();
+    f.ok("review confirm", json!({ "annotation": id, "by": "Dr. K. Example" }));
+    let hist = f.ok("annotation history", json!({ "id": id }))["history"].as_array().unwrap().clone();
+    assert_eq!(hist.len(), 2, "created + reviewed");
+    let reviewed = &hist[1];
+    assert_eq!(reviewed["event"], "reviewed");
+    assert_eq!(reviewed["state"]["status"], "confirmed");
+    assert_eq!(reviewed["actor"]["kind"], "human");
+    assert_eq!(reviewed["actor"]["name"], "Dr. K. Example");
+    assert_eq!(reviewed["hash"].as_str().unwrap().len(), 64);
 }

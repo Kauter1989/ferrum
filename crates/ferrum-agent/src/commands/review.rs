@@ -66,6 +66,7 @@ fn decide(ctx: &mut Ctx, p: &Params, status: ReviewStatus) -> Result<Output, Age
                 return Err(AgentError::not_found(format!("unknown annotation {id}")));
             }
             study.save_annotations(config)?;
+            record_review_lineage(study, config, crate::decisions::Item::Annotation(id), &by);
             Ok(Output::new(json!({ "annotation": id, "status": status.as_str(), "by": by })))
         }
         (None, Some(label)) => {
@@ -75,10 +76,24 @@ fn decide(ctx: &mut Ctx, p: &Params, status: ReviewStatus) -> Result<Output, Age
                 .review(label, status, Some(&by), now)
                 .map_err(|_| AgentError::not_found(format!("unknown segment {label}")))?;
             study.save_segments()?;
+            record_review_lineage(study, config, crate::decisions::Item::Segment(label), &by);
             Ok(Output::new(json!({ "segment": label, "status": status.as_str(), "by": by })))
         }
         _ => Err(AgentError::bad_request("give annotation or segment")),
     }
+}
+
+/// Records the review decision in the content lineage (Stage 33, 33.2-c): a
+/// person acted, and the entry carries the item's current revision hash.
+fn record_review_lineage(
+    study: &crate::study::Study,
+    config: &crate::config::AgentConfig,
+    item: crate::decisions::Item,
+    by: &str,
+) {
+    let actor = ferrum_domain::lineage::Actor { kind: "human".into(), name: Some(by.to_owned()) };
+    let hash = crate::decisions::item_revision(config, study, item).unwrap_or_default();
+    let _ = super::lineage::record_review(study, item, hash, actor);
 }
 
 /// `review confirm`: see the module documentation.

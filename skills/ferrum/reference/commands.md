@@ -46,6 +46,7 @@ underscores) and a `ferrum-cli` sub-command. The parameters are listed in
 | `annotate list`, `annotate rename`, `annotate delete` | `id`, `name` | annotations with provenance; only your own can change |
 | `segment threshold` | `seed`, `min`, `max`, `max_ml?`, `name?`, `agent?` | a proposed segment with voxels and ml |
 | `segment list`, `segment rename`, `segment delete` | `label`, `name` | segments with ml and provenance; you may change your own and engine segments you asked for |
+| `annotation history`, `segment history` | `id?` / `label?` (all when omitted) | read-only content history: ordered revisions with snapshots and the review-revision hash; you never edit or purge it |
 
 ## Measuring segments
 | Command | Key parameters | Returns |

@@ -177,6 +177,10 @@ pub fn record(
         let _ = study.workspace.append_audit(entry);
         return Err(e);
     }
+    // the content lineage records the decision with the same revision hash as
+    // the audit entry (Stage 33, 33.2-c); a person acted.
+    let actor = ferrum_domain::lineage::Actor { kind: "human".into(), name: Some(person.clone()) };
+    let _ = crate::commands::lineage::record_review(&study, d.item, revision.clone(), actor);
     Ok(Recorded { item: d.item, status, person, revision, shown_sha256: shown, time })
 }
 
@@ -269,7 +273,7 @@ impl Encoder {
     }
 }
 
-fn item_revision(config: &AgentConfig, study: &Study, item: Item) -> Result<String, AgentError> {
+pub(crate) fn item_revision(config: &AgentConfig, study: &Study, item: Item) -> Result<String, AgentError> {
     let mut h = Encoder(Sha256::new());
     h.str(REVISION_FORMAT);
     h.str(&study.source_sha256);

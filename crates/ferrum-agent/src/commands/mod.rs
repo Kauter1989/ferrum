@@ -13,6 +13,7 @@ pub mod engine;
 pub mod export;
 pub mod inspect;
 pub mod interactive;
+pub mod lineage;
 pub mod masks;
 pub mod metrics;
 pub mod pacs;
@@ -88,6 +89,8 @@ pub const COMMANDS: &[(&str, Command)] = &[
     ("annotate list", annotate::list),
     ("annotate rename", annotate::rename),
     ("annotate delete", annotate::delete),
+    ("annotation history", lineage::annotation_history),
+    ("segment history", lineage::segment_history),
     ("segment list", segment::list),
     ("segment threshold", segment::threshold),
     ("engine info", engine::info),

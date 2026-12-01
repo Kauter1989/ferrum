@@ -1822,6 +1822,48 @@
       "additionalProperties": false
     }
   },
+  "annotation history": {
+    "description": "Content history of annotations (all, or one id): ordered revisions with content snapshots and the review-revision hash. Read-only; agents never edit or purge it.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "workspace": {
+          "type": "string",
+          "description": "workspace directory; relative paths go below the operator's workspace root"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "annotation id (optional; all when omitted)"
+        }
+      },
+      "required": [
+        "workspace"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "segment history": {
+    "description": "Metadata history of segments (all, or one label): ordered revisions of name/colour/visibility/opacity/status. Read-only; mask voxels are not stored.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "workspace": {
+          "type": "string",
+          "description": "workspace directory; relative paths go below the operator's workspace root"
+        },
+        "label": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "segment label (optional; all when omitted)"
+        }
+      },
+      "required": [
+        "workspace"
+      ],
+      "additionalProperties": false
+    }
+  },
   "segment list": {
     "description": "Lists segments with voxel count, volume in ml and provenance.",
     "parameters": {
