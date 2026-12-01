@@ -79,6 +79,8 @@ pub struct PanelState {
     pub ai: AiPanelState,
     /// State of the "Review" section.
     pub review: super::review_panel::ReviewPanelState,
+    /// The annotation whose history card is open (Stage 33).
+    annotation_history_for: Option<AnnotationId>,
 }
 
 /// A file action the side panel asks of its host: the panels open no file
@@ -263,12 +265,36 @@ fn annotation_list(ui: &mut egui::Ui, viewer: &mut Viewer, state: &mut PanelStat
             RowAction::Delete => {
                 viewer.remove_annotation(row.id);
                 state.name_edits.remove(&row.id);
+                if state.annotation_history_for == Some(row.id) {
+                    state.annotation_history_for = None;
+                    viewer.clear_lineage_preview();
+                }
+            }
+            RowAction::History => {
+                state.annotation_history_for = if state.annotation_history_for == Some(row.id) {
+                    viewer.clear_lineage_preview();
+                    None
+                } else {
+                    Some(row.id)
+                };
             }
             RowAction::Review(status) => {
                 let by = super::review_panel::reviewer(&state.review);
                 if let Err(e) = viewer.decide(ferrum_domain::ReviewItem::Annotation(row.id), status, by) {
                     viewer.status.errors.push(e);
                 }
+            }
+        }
+        if state.annotation_history_for == Some(row.id) {
+            if let Some(rev) =
+                super::history_card::card(ui, viewer, ferrum_domain::lineage::ItemKind::Annotation, row.id, &row.name)
+            {
+                if let Err(e) = viewer.show_lineage_preview(row.id, rev) {
+                    viewer.status.errors.push(e);
+                }
+            }
+            if viewer.lineage_preview().is_some() && ui.button("Hide past geometry").clicked() {
+                viewer.clear_lineage_preview();
             }
         }
     }
@@ -290,6 +316,7 @@ enum RowAction {
     GoTo,
     Rename(String),
     Delete,
+    History,
     Review(ferrum_domain::ReviewStatus),
 }
 
@@ -306,7 +333,7 @@ fn annotation_row(ui: &mut egui::Ui, row: &AnnotationRow, on_current_slice: bool
         ui.set_width(inner_width);
         ui.horizontal(|ui| {
             let buf = state.name_edits.entry(row.id).or_insert_with(|| row.name.clone());
-            let name_width = (inner_width - 2.0 * super::widgets::TOOL - 3.0 * ui.spacing().item_spacing.x).max(60.0);
+            let name_width = (inner_width - 3.0 * super::widgets::TOOL - 4.0 * ui.spacing().item_spacing.x).max(60.0);
             let edit = ui.add(egui::TextEdit::singleline(buf).desired_width(name_width));
             edit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Annotation name"));
             if edit.changed() && !buf.trim().is_empty() {
@@ -317,6 +344,11 @@ fn annotation_row(ui: &mut egui::Ui, row: &AnnotationRow, on_current_slice: bool
             }
             if tool_button(ui, icon::ARROW_SQUARE_OUT, &format!("Go to {}", row.name), false).clicked() {
                 action = RowAction::GoTo;
+            }
+            let hist_open = state.annotation_history_for == Some(row.id);
+            if tool_button(ui, icon::CLOCK_COUNTER_CLOCKWISE, &format!("History of {}", row.name), hist_open).clicked()
+            {
+                action = RowAction::History;
             }
             if tool_button(ui, icon::TRASH, &format!("Delete {}", row.name), false).clicked() {
                 action = RowAction::Delete;
