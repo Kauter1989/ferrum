@@ -427,6 +427,7 @@ fn export_schema(command: &str) -> Option<(&'static str, Value)> {
                     "formats": { "type": "array", "items": { "type": "string", "enum": ["ferrum", "dicom"] }, "minItems": 1, "description": "formats besides report.json (default [\"ferrum\"])" },
                     "deidentify": { "type": "string", "enum": ["basic"], "description": "de-identify the DICOM objects (SEG/SR) under the PS3.15 Basic Profile (Stage 31); applies to the dicom format" },
                     "deid_options": { "type": "array", "items": { "type": "string", "enum": ["retain_uids", "retain_dates_modified", "clean_descriptors", "retain_device_identity", "retain_institution_identity", "retain_patient_characteristics"] }, "description": "Basic Profile options on top of the default conservative profile; requires deidentify" },
+                    "lineage": { "type": "boolean", "description": "also copy lineage.jsonl (the content history of annotations and segment metadata, ferrum-lineage/1) into the bundle (Stage 33); off by default" },
                 }),
                 &["workspace"],
             ),

@@ -202,6 +202,16 @@ pub fn bundle(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
         files.extend(written);
         dicom_warnings = warnings;
     }
+    // Stage 33: opt-in content lineage. The file is copied verbatim; it carries
+    // operator/host actor names and the review-revision hashes, no voxels.
+    if p.bool("lineage")?.unwrap_or(false) {
+        let src = study.workspace.path(ferrum_io::workspace::files::LINEAGE);
+        if src.exists() {
+            let dst = dir.join("lineage.jsonl");
+            std::fs::copy(&src, &dst).map_err(|e| AgentError::internal(e.to_string()))?;
+            files.push(file_entry(&dst)?);
+        }
+    }
     let mut out =
         Output::new(json!({ "directory": dir.to_string_lossy(), "files": files, "unconfirmed_items": unconfirmed }));
     for w in dicom_warnings {

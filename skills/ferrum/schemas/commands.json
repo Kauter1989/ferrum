@@ -3119,6 +3119,10 @@
             ]
           },
           "description": "Basic Profile options on top of the default conservative profile; requires deidentify"
+        },
+        "lineage": {
+          "type": "boolean",
+          "description": "also copy lineage.jsonl (the content history of annotations and segment metadata, ferrum-lineage/1) into the bundle (Stage 33); off by default"
         }
       },
       "required": [
