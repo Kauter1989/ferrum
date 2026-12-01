@@ -396,6 +396,10 @@ pub enum Export {
         /// `retain_patient_characteristics`. Requires `--deidentify`.
         #[arg(long = "deid-option", requires = "deidentify")]
         deid_options: Vec<String>,
+        /// Also copy lineage.jsonl (the content history of annotations and
+        /// segment metadata, Stage 33) into the bundle.
+        #[arg(long)]
+        lineage: bool,
     },
 }
 
@@ -492,6 +496,26 @@ pub enum Annotate {
         ws: Ws,
         /// Annotation id.
         id: u64,
+    },
+    /// Content history of annotations (all, or one id); read-only (Stage 33).
+    History {
+        #[command(flatten)]
+        ws: Ws,
+        /// Annotation id (all when omitted).
+        #[arg(long)]
+        id: Option<u64>,
+    },
+    /// Re-applies a past revision of an annotation as a new mutation (Stage 33).
+    Restore {
+        #[command(flatten)]
+        ws: Ws,
+        #[command(flatten)]
+        agent: AgentId,
+        /// Annotation id.
+        id: u64,
+        /// Revision to restore.
+        #[arg(long)]
+        rev: u64,
     },
 }
 
@@ -683,6 +707,26 @@ pub enum Segment {
         /// Segment label.
         label: u64,
     },
+    /// Metadata history of segments (all, or one label); read-only (Stage 33).
+    History {
+        #[command(flatten)]
+        ws: Ws,
+        /// Segment label (all when omitted).
+        #[arg(long)]
+        label: Option<u64>,
+    },
+    /// Re-applies a past metadata revision of a segment as a new mutation (Stage 33).
+    Restore {
+        #[command(flatten)]
+        ws: Ws,
+        #[command(flatten)]
+        agent: AgentId,
+        /// Segment label.
+        label: u64,
+        /// Revision to restore.
+        #[arg(long)]
+        rev: u64,
+    },
 }
 
 /// `review …`.
@@ -818,13 +862,14 @@ impl Command {
                     ("samples", some(*samples)),
                 ],
             ),
-            Command::Export(Export::Bundle { ws: w, formats, deidentify, deid_options }) => call(
+            Command::Export(Export::Bundle { ws: w, formats, deidentify, deid_options, lineage }) => call(
                 "export bundle",
                 vec![
                     ws(w),
                     ("formats", (!formats.is_empty()).then(|| json!(formats))),
                     ("deidentify", deidentify.as_ref().map(|d| json!(d))),
                     ("deid_options", (!deid_options.is_empty()).then(|| json!(deid_options))),
+                    ("lineage", flag(*lineage)),
                 ],
             ),
             Command::Pacs(p) => match p {
@@ -1000,6 +1045,18 @@ fn annotate_call(a: &Annotate) -> Result<(String, Value), String> {
             ("annotate rename".into(), object(vec![ws(w), ("id", Some(json!(id))), ("name", Some(json!(name)))]))
         }
         Annotate::Delete { ws: w, id } => ("annotate delete".into(), object(vec![ws(w), ("id", Some(json!(id)))])),
+        Annotate::History { ws: w, id } => {
+            ("annotation history".into(), object(vec![ws(w), ("id", (*id).map(|i| json!(i)))]))
+        }
+        Annotate::Restore { ws: w, agent, id, rev } => (
+            "annotate restore".into(),
+            object(vec![
+                ws(w),
+                ("agent", some(agent.agent.clone())),
+                ("id", Some(json!(id))),
+                ("rev", Some(json!(rev))),
+            ]),
+        ),
     })
 }
 
@@ -1127,6 +1184,18 @@ fn segment_call(s: &Segment) -> Result<(String, Value), String> {
         Segment::Delete { ws: w, label } => {
             ("segment delete".into(), object(vec![ws(w), ("label", Some(json!(label)))]))
         }
+        Segment::History { ws: w, label } => {
+            ("segment history".into(), object(vec![ws(w), ("label", (*label).map(|l| json!(l)))]))
+        }
+        Segment::Restore { ws: w, agent, label, rev } => (
+            "segment restore".into(),
+            object(vec![
+                ws(w),
+                ("agent", some(agent.agent.clone())),
+                ("label", Some(json!(label))),
+                ("rev", Some(json!(rev))),
+            ]),
+        ),
     })
 }
 
@@ -1215,6 +1284,33 @@ mod tests {
                 .is_err(),
             "--deid-option requires --deidentify"
         );
+    }
+
+    // covers 33.4-a, 33.2-b — CLI = MCP: the lineage subcommands become the
+    // same JSON params the agent expects.
+    #[test]
+    fn lineage_subcommands_become_parameters() {
+        let call = |args: &[&str]| Cli::try_parse_from(args).unwrap().command.to_call().unwrap();
+        let (name, params) = call(&["ferrum-cli", "annotate", "history", "-w", "ws", "--id", "3"]);
+        assert_eq!(name, "annotation history");
+        assert_eq!(params["id"], json!(3));
+        let (name, all) = call(&["ferrum-cli", "annotate", "history", "-w", "ws"]);
+        assert_eq!(name, "annotation history");
+        assert!(all.get("id").is_none(), "all annotations when no id");
+        let (name, params) = call(&["ferrum-cli", "annotate", "restore", "-w", "ws", "3", "--rev", "1"]);
+        assert_eq!(name, "annotate restore");
+        assert_eq!((params["id"].as_u64(), params["rev"].as_u64()), (Some(3), Some(1)));
+        let (name, params) = call(&["ferrum-cli", "segment", "history", "-w", "ws", "--label", "2"]);
+        assert_eq!(name, "segment history");
+        assert_eq!(params["label"], json!(2));
+        let (name, params) = call(&["ferrum-cli", "segment", "restore", "-w", "ws", "2", "--rev", "1"]);
+        assert_eq!(name, "segment restore");
+        assert_eq!((params["label"].as_u64(), params["rev"].as_u64()), (Some(2), Some(1)));
+        let (name, params) = call(&["ferrum-cli", "export", "bundle", "-w", "ws", "--lineage"]);
+        assert_eq!(name, "export bundle");
+        assert_eq!(params["lineage"], json!(true));
+        let (_, plain) = call(&["ferrum-cli", "export", "bundle", "-w", "ws"]);
+        assert!(plain.get("lineage").is_none(), "no lineage unless asked");
     }
 
     // covers 32.4-a — CLI = MCP: the pacs subcommands become the same JSON params
