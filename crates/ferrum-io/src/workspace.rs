@@ -741,6 +741,10 @@ impl ResultStore for WorkspaceStore {
         });
         self.workspace.append_audit(entry).map_err(|e| e.to_string())
     }
+
+    fn lineage(&self) -> Result<Vec<ferrum_domain::lineage::LineageEntry>, String> {
+        self.workspace.read_lineage().map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(test)]

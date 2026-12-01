@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use crate::annotation::{AnnotationId, AnnotationSet};
+use crate::lineage::LineageEntry;
 use crate::provenance::ReviewStatus;
 use crate::report::AnnotationReport;
 use crate::segmentation::SegmentationSet;
@@ -55,6 +56,12 @@ pub trait ResultStore: Send + Sync {
 
     /// Appends a review decision to the audit log.
     fn log(&self, decision: &ReviewDecision) -> Result<(), String>;
+
+    /// The content lineage of the study's annotations and segment metadata
+    /// (Stage 33), oldest first; empty when the store keeps none.
+    fn lineage(&self) -> Result<Vec<LineageEntry>, String> {
+        Ok(Vec::new())
+    }
 
     /// The modality declared for the study, if any: a NIfTI file carries
     /// none, so the person who opens it says what it is. `None` when none

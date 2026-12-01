@@ -748,6 +748,80 @@ fn the_metrics_card_shows_values_with_units_and_says_when_a_segment_is_a_proposa
     assert!(h.query_by_label("Metrics · Tumour").is_none());
 }
 
+// covers 33.6-c
+#[test]
+fn the_history_card_shows_a_segments_revisions() {
+    use ferrum_domain::lineage::{Actor, ItemKind, LineageEntry, LineageEvent, LineageState, SegmentSnapshot};
+    use ferrum_domain::{LabelMap, NoProgress, Segment, SegmentationSet, VolumeRepository};
+    let dir = tempfile::tempdir().unwrap();
+    let src = phantom_file(dir.path());
+    let repo = ferrum_io::CompositeRepository::default();
+    let series = repo.scan(std::slice::from_ref(&src), &NoProgress).unwrap().remove(0);
+    let ws_dir = dir.path().join("ws");
+    let ws = ferrum_io::Workspace::create(&ws_dir, &src, &series, "agent").unwrap();
+    let volume = repo.load(&series, &NoProgress).unwrap().volume;
+    let dims = volume.dims();
+    let mut data = vec![0u8; dims.voxel_count()];
+    data[0] = 1;
+    let labels = LabelMap::from_data(dims, data).unwrap();
+    let mut set = SegmentationSet::from_labels(labels, vec![Segment::new(1, "Lesion")]);
+    set.set_provenance(1, ferrum_domain::Provenance::agent(Some("run-1".into()), ferrum_domain::Timestamp(1))).unwrap();
+    ws.save_segments(&set, &volume, "agent").unwrap();
+    let snap = || {
+        LineageState::Segment(SegmentSnapshot {
+            name: "Lesion".into(),
+            color: [230, 85, 75],
+            visible: true,
+            opacity: 0.5,
+            status: ferrum_domain::ReviewStatus::Proposed,
+        })
+    };
+    ws.append_lineage(
+        &LineageEntry::new(
+            ItemKind::Segment,
+            1,
+            1,
+            ferrum_domain::Timestamp(1),
+            LineageEvent::Created,
+            snap(),
+            "h1".into(),
+        )
+        .with_actor(Actor { kind: "agent".into(), name: None }),
+    )
+    .unwrap();
+    ws.append_lineage(
+        &LineageEntry::new(
+            ItemKind::Segment,
+            1,
+            2,
+            ferrum_domain::Timestamp(2),
+            LineageEvent::Reviewed,
+            snap(),
+            "h2".into(),
+        )
+        .with_actor(Actor { kind: "human".into(), name: Some("dr.k".into()) }),
+    )
+    .unwrap();
+    let mut app = ViewerApp::new(None, Arc::new(ferrum_io::CompositeRepository::default()), vec![]);
+    app.open_workspace(&ws_dir);
+    app.viewer.wait_idle();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1200.0, 2000.0))
+        .build_ui_state(|ui, app: &mut ViewerApp| app.show(ui, None), app);
+    h.run();
+    h.get_by_label("History of Lesion").click();
+    h.run();
+    h.get_by_label("History · Lesion");
+    h.get_by_label_contains("rev 1");
+    h.get_by_label_contains("created");
+    h.get_by_label_contains("rev 2");
+    h.get_by_label_contains("reviewed");
+    // the card closes with the same button
+    h.get_by_label("History of Lesion").click();
+    h.run();
+    assert!(h.query_by_label("History · Lesion").is_none());
+}
+
 // covers 18.4-f
 #[test]
 fn the_metrics_card_explains_an_unknown_image_type_and_recovers_when_it_is_set() {
