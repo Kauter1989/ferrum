@@ -270,6 +270,47 @@ pub fn next_rev(entries: &[LineageEntry], item: ItemKind, id: u64) -> u64 {
     entries.iter().filter(|e| e.item == item && e.id == id && !e.is_compaction()).map(|e| e.rev).max().unwrap_or(0) + 1
 }
 
+/// Rebuilds the annotation an [`AnnotationSnapshot`] describes (33.2-b).
+pub fn annotation_from_snapshot(snap: &AnnotationSnapshot) -> Option<Annotation> {
+    let v = |i: usize| snap.points_mm.get(i).map(|p| glam::Vec2::new(p[0], p[1]));
+    Some(match snap.kind.as_str() {
+        "Distance" => Annotation::Distance { a: v(0)?, b: v(1)? },
+        "Angle" => Annotation::Angle { a: v(0)?, vertex: v(1)?, b: v(2)? },
+        "Polygon" => {
+            Annotation::Polygon { points: snap.points_mm.iter().map(|p| glam::Vec2::new(p[0], p[1])).collect() }
+        }
+        "Rect" => Annotation::Rect { a: v(0)?, b: v(1)? },
+        "Text" => Annotation::Text { pos: v(0)?, text: snap.text.clone()? },
+        _ => return None,
+    })
+}
+
+/// Applies an annotation snapshot as a new mutation (33.2-b): geometry, name
+/// and text return to the recorded state; the review status is not rewound.
+/// `false` when the annotation is absent.
+pub fn apply_annotation_snapshot(set: &mut AnnotationSet, id: u64, snap: &AnnotationSnapshot) -> bool {
+    let Some(ann) = annotation_from_snapshot(snap) else { return false };
+    let Some(slot) = set.get_mut(id) else { return false };
+    *slot = ann;
+    set.rename(id, &snap.name);
+    true
+}
+
+/// Applies a segment-metadata snapshot as a new mutation (33.2-b): name,
+/// colour, visibility and opacity return to the recorded state; the review
+/// status and the voxel mask are not touched. `false` when the segment is
+/// absent.
+pub fn apply_segment_snapshot(set: &mut SegmentationSet, label: u8, snap: &SegmentSnapshot) -> bool {
+    if set.segment(label).is_none() {
+        return false;
+    }
+    set.rename(label, &snap.name);
+    let _ = set.set_color(label, snap.color);
+    let _ = set.set_visible(label, snap.visible);
+    let _ = set.set_opacity(label, snap.opacity);
+    true
+}
+
 /// Tag of the revision encoding; a change of the encoding changes it.
 pub const REVISION_FORMAT: &str = "ferrum-review-revision/1";
 

@@ -118,9 +118,13 @@ impl Viewer {
 
     /// Saves and records the content lineage (33.2-a): every item whose
     /// content differs from its last recorded revision appends one entry —
-    /// the same record the agent writes. `reviewed` marks the item a person
-    /// just decided on, so its entry is a `reviewed` one naming the person.
-    fn save_workspace_with(&mut self, reviewed: Option<(ReviewItem, Option<String>)>) -> Result<(), String> {
+    /// the same record the agent writes. `hint` marks the item just acted on
+    /// and the event to record for it (a person's `reviewed` decision naming
+    /// them, or a `restored` revision).
+    fn save_workspace_with(
+        &mut self,
+        hint: Option<(ReviewItem, ferrum_domain::lineage::LineageEvent, Option<String>)>,
+    ) -> Result<(), String> {
         let (Some(w), Some(d)) = (self.workspace.as_ref(), self.dataset.as_ref()) else {
             return Err("no workspace is open".into());
         };
@@ -135,7 +139,7 @@ impl Viewer {
             }
         };
         w.store.save(&report, segments, &d.volume)?;
-        let entries = self.lineage_entries(&report, segments, reviewed);
+        let entries = self.lineage_entries(&report, segments, hint);
         w.store.append_lineage(&entries)?;
         let saved_segments = self.segments.set.as_ref().map(|s| s.revision());
         if let Some(w) = self.workspace.as_mut() {
@@ -152,7 +156,7 @@ impl Viewer {
         &self,
         report: &AnnotationReport,
         segments: &ferrum_domain::SegmentationSet,
-        reviewed: Option<(ReviewItem, Option<String>)>,
+        hint: Option<(ReviewItem, ferrum_domain::lineage::LineageEvent, Option<String>)>,
     ) -> Vec<ferrum_domain::lineage::LineageEntry> {
         use ferrum_domain::lineage::{
             next_rev, revision_hash, Actor, AnnotationSnapshot, ItemKind, LineageEntry, LineageEvent, LineageState,
@@ -181,13 +185,13 @@ impl Viewer {
                 None => LineageEvent::Created,
                 Some(p) if p.event == LineageEvent::Deleted => LineageEvent::Created,
                 Some(p) if p.state.as_ref() == Some(&LineageState::Annotation(snap.clone())) => continue,
-                Some(_) if reviewed.as_ref().is_some_and(|(it, _)| *it == ReviewItem::Annotation(id)) => {
-                    LineageEvent::Reviewed
-                }
-                Some(_) => LineageEvent::Revised,
+                Some(_) => match hint.as_ref() {
+                    Some((it, ev, _)) if *it == ReviewItem::Annotation(id) => *ev,
+                    _ => LineageEvent::Revised,
+                },
             };
-            let actor = match (&event, reviewed.as_ref()) {
-                (LineageEvent::Reviewed, Some((_, by))) => Actor { kind: "human".into(), name: by.clone() },
+            let actor = match (&event, hint.as_ref()) {
+                (LineageEvent::Reviewed, Some((_, _, by))) => Actor { kind: "human".into(), name: by.clone() },
                 _ => Actor { kind: "human".into(), name: None },
             };
             push(ItemKind::Annotation, id, ReviewItem::Annotation(id), LineageState::Annotation(snap), event, actor);
@@ -201,13 +205,13 @@ impl Viewer {
                 None => LineageEvent::Created,
                 Some(p) if p.event == LineageEvent::Deleted => LineageEvent::Created,
                 Some(p) if p.state.as_ref() == Some(&LineageState::Segment(snap.clone())) => continue,
-                Some(_) if reviewed.as_ref().is_some_and(|(it, _)| *it == ReviewItem::Segment(label)) => {
-                    LineageEvent::Reviewed
-                }
-                Some(_) => LineageEvent::Revised,
+                Some(_) => match hint.as_ref() {
+                    Some((it, ev, _)) if *it == ReviewItem::Segment(label) => *ev,
+                    _ => LineageEvent::Revised,
+                },
             };
-            let actor = match (&event, reviewed.as_ref()) {
-                (LineageEvent::Reviewed, Some((_, by))) => Actor { kind: "human".into(), name: by.clone() },
+            let actor = match (&event, hint.as_ref()) {
+                (LineageEvent::Reviewed, Some((_, _, by))) => Actor { kind: "human".into(), name: by.clone() },
                 _ => Actor { kind: "human".into(), name: None },
             };
             push(
@@ -287,8 +291,62 @@ impl Viewer {
         if let Some(w) = self.workspace.as_ref() {
             let decision = ReviewDecision { item, name, status, by: by.map(str::to_owned) };
             w.store.log(&decision)?;
-            self.save_workspace_with(Some((item, by.map(str::to_owned))))?;
+            self.save_workspace_with(Some((
+                item,
+                ferrum_domain::lineage::LineageEvent::Reviewed,
+                by.map(str::to_owned),
+            )))?;
         }
         Ok(())
+    }
+
+    /// Re-applies a past revision of an annotation as a new mutation (33.2-b):
+    /// geometry, name and text return to the recorded state, a `restored`
+    /// entry is appended and the history is never rewritten.
+    pub fn restore_annotation(&mut self, id: u64, rev: u64) -> Result<(), String> {
+        let snap = self.lineage_snapshot(ferrum_domain::lineage::ItemKind::Annotation, id, rev)?;
+        let ferrum_domain::lineage::LineageState::Annotation(snap) = snap else {
+            return Err("the revision carries no annotation state".into());
+        };
+        if !ferrum_domain::lineage::apply_annotation_snapshot(&mut self.annotations, id, &snap) {
+            return Err(format!("unknown annotation {id}"));
+        }
+        self.save_workspace_with(Some((
+            ReviewItem::Annotation(id),
+            ferrum_domain::lineage::LineageEvent::Restored,
+            None,
+        )))
+    }
+
+    /// Re-applies a past metadata revision of a segment as a new mutation
+    /// (33.2-b); the voxel mask and the review status are not touched.
+    pub fn restore_segment(&mut self, label: u8, rev: u64) -> Result<(), String> {
+        let snap = self.lineage_snapshot(ferrum_domain::lineage::ItemKind::Segment, u64::from(label), rev)?;
+        let ferrum_domain::lineage::LineageState::Segment(snap) = snap else {
+            return Err("the revision carries no segment state".into());
+        };
+        let Some(set) = self.segments.set.as_mut() else { return Err(format!("unknown segment {label}")) };
+        if !ferrum_domain::lineage::apply_segment_snapshot(set, label, &snap) {
+            return Err(format!("unknown segment {label}"));
+        }
+        self.save_workspace_with(Some((
+            ReviewItem::Segment(label),
+            ferrum_domain::lineage::LineageEvent::Restored,
+            None,
+        )))
+    }
+
+    /// The recorded state of one revision, or an error.
+    fn lineage_snapshot(
+        &self,
+        kind: ferrum_domain::lineage::ItemKind,
+        id: u64,
+        rev: u64,
+    ) -> Result<ferrum_domain::lineage::LineageState, String> {
+        self.lineage()
+            .into_iter()
+            .find(|e| e.item == kind && e.id == id && e.rev == rev && !e.is_compaction())
+            .and_then(|e| e.state)
+            .ok_or_else(|| format!("no revision {rev} of {} {id}", kind.as_str()))
     }
 }

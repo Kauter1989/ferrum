@@ -1822,6 +1822,38 @@
       "additionalProperties": false
     }
   },
+  "annotate restore": {
+    "description": "Re-applies a past revision of an annotation as a new mutation (Stage 33): geometry, name and text return to the recorded state; a restored entry is appended, the history is never rewritten. A deleted annotation is re-created under a new id. Only your own annotations.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "workspace": {
+          "type": "string",
+          "description": "workspace directory; relative paths go below the operator's workspace root"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "annotation id"
+        },
+        "rev": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "revision to restore"
+        },
+        "agent": {
+          "type": "string",
+          "description": "id of the agent or harness session, recorded in the provenance of what it creates"
+        }
+      },
+      "required": [
+        "workspace",
+        "id",
+        "rev"
+      ],
+      "additionalProperties": false
+    }
+  },
   "annotation history": {
     "description": "Content history of annotations (all, or one id): ordered revisions with content snapshots and the review-revision hash. Read-only; agents never edit or purge it.",
     "parameters": {
@@ -1860,6 +1892,38 @@
       },
       "required": [
         "workspace"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "segment restore": {
+    "description": "Re-applies a past metadata revision of a segment as a new mutation (Stage 33): name, colour, visibility and opacity return to the recorded state; the voxel mask and review status are not touched. A deleted segment cannot be restored (mask history is a follow-up). Only segments you created or requested.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "workspace": {
+          "type": "string",
+          "description": "workspace directory; relative paths go below the operator's workspace root"
+        },
+        "label": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "segment label"
+        },
+        "rev": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "revision to restore"
+        },
+        "agent": {
+          "type": "string",
+          "description": "id of the agent or harness session, recorded in the provenance of what it creates"
+        }
+      },
+      "required": [
+        "workspace",
+        "label",
+        "rev"
       ],
       "additionalProperties": false
     }

@@ -136,3 +136,26 @@ fn segment_metadata_and_review_record_identically() {
     // exactly one reviewed entry — the save after the decision adds no duplicate
     assert_eq!(log.iter().filter(|e| e.event == LineageEvent::Reviewed).count(), 1, "the decision records once");
 }
+
+// covers 33.2-b: a restore through the desktop and through the agent records
+// identically, and appends rather than rewrites
+#[test]
+fn restore_records_identically_through_desktop_and_agent() {
+    let b = bench();
+    let added = b.run(
+        "annotate add",
+        json!({ "kind": "distance", "plane": "axial", "points": [{ "voxel": [2, 2, 2] }, { "voxel": [6, 6, 2] }], "name": "A" }),
+    );
+    let id = added["annotation"]["id"].as_u64().unwrap();
+    b.run("annotate rename", json!({ "id": id, "name": "B" }));
+    let mut viewer = b.viewer();
+    viewer.restore_annotation(id, 1).unwrap();
+    b.run("annotate restore", json!({ "id": id, "rev": 1 }));
+    let log = b.lineage();
+    let restored: Vec<_> = log.iter().filter(|e| e.event == LineageEvent::Restored).collect();
+    assert_eq!(restored.len(), 2, "one desktop restore and one agent restore");
+    assert_eq!(restored[0].state, restored[1].state);
+    assert_eq!(restored[0].hash, restored[1].hash);
+    assert_eq!(restored[0].actor.kind, "human");
+    assert_eq!(restored[1].actor.kind, "agent");
+}
