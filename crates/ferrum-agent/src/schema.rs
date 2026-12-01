@@ -463,6 +463,21 @@ fn pacs_schema(command: &str) -> Option<(&'static str, Value)> {
     })
 }
 
+/// Schemas of the read-only content-lineage history commands (Stage 33).
+fn lineage_schema(command: &str) -> Option<(&'static str, Value)> {
+    Some(match command {
+        "annotation history" => (
+            "Content history of annotations (all, or one id): ordered revisions with content snapshots and the review-revision hash. Read-only; agents never edit or purge it.",
+            obj(json!({ "workspace": workspace(), "id": integer(0, "annotation id (optional; all when omitted)") }), &["workspace"]),
+        ),
+        "segment history" => (
+            "Metadata history of segments (all, or one label): ordered revisions of name/colour/visibility/opacity/status. Read-only; mask voxels are not stored.",
+            obj(json!({ "workspace": workspace(), "label": integer(0, "segment label (optional; all when omitted)") }), &["workspace"]),
+        ),
+        _ => return None,
+    })
+}
+
 /// Description and parameter schema of `command`, or `None` if unknown.
 pub fn command_schema(command: &str) -> Option<(&'static str, Value)> {
     if let Some(s) = engine_schema(command)
@@ -470,6 +485,7 @@ pub fn command_schema(command: &str) -> Option<(&'static str, Value)> {
         .or_else(|| view_state_schema(command))
         .or_else(|| export_schema(command))
         .or_else(|| pacs_schema(command))
+        .or_else(|| lineage_schema(command))
     {
         return Some(s);
     }

@@ -65,6 +65,13 @@ pub fn add(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
         study.annotations.rename(id, name);
     }
     study.save_annotations(config)?;
+    super::lineage::record_annotation(
+        study,
+        config,
+        id,
+        ferrum_domain::lineage::LineageEvent::Created,
+        super::lineage::agent_actor(p),
+    )?;
     Ok(Output::new(json!({ "annotation": entry(study, id) })))
 }
 
@@ -131,6 +138,13 @@ pub fn rename(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
         return Err(AgentError::bad_request("the name must not be empty"));
     }
     study.save_annotations(config)?;
+    super::lineage::record_annotation(
+        study,
+        config,
+        id,
+        ferrum_domain::lineage::LineageEvent::Revised,
+        super::lineage::agent_actor(p),
+    )?;
     Ok(Output::new(json!({ "annotation": entry(study, id) })))
 }
 
@@ -140,7 +154,11 @@ pub fn delete(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
     let study = ctx.study(p)?;
     let id = id_param(p)?;
     own_annotation(study, id)?;
+    let snap = super::lineage::annotation_snapshot(study, id);
     study.annotations.remove(id);
     study.save_annotations(config)?;
+    if let Some(s) = snap {
+        super::lineage::record_annotation_deleted(study, config, id, s, super::lineage::agent_actor(p))?;
+    }
     Ok(Output::new(json!({ "deleted": id })))
 }

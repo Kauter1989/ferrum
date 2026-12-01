@@ -37,6 +37,7 @@ pub fn list(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
 /// `segment threshold`: region growing from a seed within a value range;
 /// the result is a new segment proposed by the agent.
 pub fn threshold(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
+    let config = ctx.config;
     let provenance = agent_provenance(p)?;
     let study = ctx.study(p)?;
     let seed_point = point(study, p, "seed")?;
@@ -68,6 +69,13 @@ pub fn threshold(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
     set.set_provenance(label, provenance).map_err(|e| AgentError::internal(e.to_string()))?;
     set.apply_mask(label, bx, &mask, false).map_err(|e| AgentError::internal(e.to_string()))?;
     study.save_segments()?;
+    super::lineage::record_segment(
+        study,
+        config,
+        label,
+        ferrum_domain::lineage::LineageEvent::Created,
+        super::lineage::agent_actor(p),
+    )?;
     let mut data = json!({ "segment": segment_json(study, label) });
     data["seed"] = describe(&study.volume, seed_point);
     data["method"] =
@@ -112,20 +120,33 @@ fn own_segment(study: &Study, p: &Params) -> Result<u8, AgentError> {
 
 /// `segment rename`: renames a segment the agent created or requested.
 pub fn rename(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
+    let config = ctx.config;
     let study = ctx.study(p)?;
     let label = own_segment(study, p)?;
     if !study.segments.rename(label, p.req_str("name")?) {
         return Err(AgentError::bad_request("the name must not be empty"));
     }
     study.save_segments()?;
+    super::lineage::record_segment(
+        study,
+        config,
+        label,
+        ferrum_domain::lineage::LineageEvent::Revised,
+        super::lineage::agent_actor(p),
+    )?;
     Ok(Output::new(json!({ "segment": segment_json(study, label) })))
 }
 
 /// `segment delete`: deletes a segment the agent created or requested.
 pub fn delete(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
+    let config = ctx.config;
     let study = ctx.study(p)?;
     let label = own_segment(study, p)?;
+    let snap = super::lineage::segment_snapshot(study, label);
     study.segments.remove_segment(label).map_err(|e| AgentError::internal(e.to_string()))?;
     study.save_segments()?;
+    if let Some(s) = snap {
+        super::lineage::record_segment_deleted(study, config, label, s, super::lineage::agent_actor(p))?;
+    }
     Ok(Output::new(json!({ "deleted": label })))
 }
