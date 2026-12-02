@@ -1339,6 +1339,29 @@ that says so instead of editing the old one.
 - **Rule:** an environmental workaround must be verified on every execution
   path it claims to cover — instrumented and uninstrumented runs differ.
 
+### L68 — Two independently truncated pyramids indexed in lockstep panicked (2026-12, Stage 34)
+
+- **Symptom:** `register_rigid` built a fixed and a moving resolution pyramid,
+  each truncating independently on voxel count, then iterated the fixed
+  pyramid's depth indexing `mp[level]`. A small moving volume (8³) produced a
+  shorter pyramid, so `mp[2]` panicked with index-out-of-bounds — violating the
+  criterion "a named `RegistrationError`, never a panic" (34.1-d).
+- **Root cause:** two collections built by the same rule from different inputs
+  can have different lengths; indexing one by the other's length assumes they
+  match. The equal-size case (every test pair) hid it.
+- **Why it was missed:** the negative-path test covered only an equal-size
+  degenerate volume and a displaced-geometry pair, never a size-mismatched
+  pair. The `code-reviewer` caught it before the push and reproduced it
+  empirically (fixed 64³/moving 8³ → panic; equal-size control Ok).
+- **Fix:** iterate the common depth `fp.len().min(mp.len())`; a regression case
+  (fixed 32³/moving 8³) expects `InsufficientOverlap`, not a panic.
+- **Guard:** `degenerate_and_low_overlap_are_named_errors` (the size-mismatch
+  case, mutation-checked against the old loop); `code-reviewer` before push
+  (`ferrum-change` §6).
+- **Rule:** when two collections are built independently and consumed in
+  lockstep, bound the iteration by the shorter (or build them jointly), and
+  test the mismatched-size case — not only the equal-size one (L5 family).
+
 ## What worked
 
 ### W1 — Field test on the user's GPU with a throw-away script (2026-10, Stage 17)

@@ -1362,6 +1362,66 @@ compaction keeps review boundaries.
 
 ---
 
+## Stage 34 — Native rigid registration (#77, PR 1) 🚧 (feature, autonomous)
+
+([#77](https://github.com/Kauter1989/ferrum/issues/77); P2, for the harness's
+Demo 9). Follow-up comparison — is the lesion larger than last time? — needs
+two studies in one frame; FERRUM has no registration today
+(`docs/agent-segmentation.md`). This feature adds the **native rigid** part in
+`ferrum-processing`: Mattes mutual information, multi-resolution, in the
+canonical LPS frame, with trilinear resampling. It is a library use case with
+**no new contract surface**, size M, so the feature track and autonomous mode
+apply (`ferrum-size`). The rest of #77 — affine, deformable through a
+`register` engine kind, follow-up deltas from voxels, quality checks — depends
+on `ferrum-engine/2` (#78) and is a **gated programme**, recorded in the
+Roadmap.
+
+| # | User story | Acceptance criteria |
+|---|---|---|
+| 34.1 | As a **clinician** comparing a follow-up study, I want the moving study aligned to the fixed one by a native rigid transform in the patient frame, so that the two are in one frame without an external engine. | [34.1-a] `ferrum_processing::registration::register_rigid(fixed, moving, params)` returns a rigid transform (rotation + translation, LPS mm) that maximises Mattes mutual information over a multi-resolution pyramid; on a smooth asymmetric phantom with a known rigid transform the recovered translation is within 0.25 mm and the rotation within 0.25° on a 1 mm isotropic grid. [34.1-b] Recovery holds for anisotropic spacing (0.7×0.7×5.0 mm): a known translation in mm is recovered within 0.25·spacing per axis and the rotation within 0.5°, because the optimisation works in millimetres, not voxels (L18). [34.1-c] The transform maps fixed-frame LPS points to moving-frame LPS points, rotating about the fixed volume's physical centre; when `moving == fixed` the identity is recovered (translation < 0.01 mm, rotation angle < 1e-3 rad — the measured precision floor of 32-bin Mattes MI); two runs give the identical transform regardless of thread count (determinism). [34.1-d] A degenerate volume (too few voxels to estimate a histogram) or insufficient overlap is a named `RegistrationError`, never a panic; no `unwrap`/`expect` outside tests. |
+| 34.2 | As an **agent developer**, I want the moving study resampled onto the fixed grid, so that follow-up deltas can later be measured from voxels. | [34.2-a] `registration::resample_to_fixed(moving, transform, fixed)` returns a volume on the fixed grid (dims, spacing, geometry) by trilinear interpolation in LPS; on a known transform its physical voxels match the analytic fixed phantom within 2 % of the intensity span in the interior (at least one voxel from the moving grid edge, where clamp-to-edge does not distort the sample). [34.2-b] Samples outside the moving grid are the background (the moving range minimum) and the output keeps the moving intensity range; resampling with the identity transform onto the moving volume's own grid reproduces it within one storage step. |
+
+**Success metrics:** recovery within the tolerances above on known phantoms
+(test, W2); a registration of a 40³ phantom completes in ≤ 2 s (estimate until
+measured, L13). No real-data field test in this PR — phantom recovery is the
+acceptance evidence; a field test on real follow-up pairs joins the gated
+programme.
+
+**Out of scope:** affine and deformable registration; the `register` engine
+kind and `ferrum-engine/2` (#78); the follow-up delta use case and any agent
+command (a contract surface — gated); ITK/elastix numeric oracles (a Python
+test-layer follow-up); GPU acceleration (a CPU algorithm).
+
+**Clarifications:**
+- assumed: rigid-only is the first PR of #77 — a whole, tested capability, not
+  half a feature behind a flag; size M, 0 contract surfaces → feature track,
+  autonomous (`ferrum-size`). Affine/deformable/engine-kind/follow-up are the
+  gated remainder.
+- assumed: the transform maps fixed→moving (ITK-style), rotation about the
+  fixed physical centre, so resampling `moving(T(p))` reproduces `fixed(p)`
+  and the recovered parameters equal the known generating transform.
+- assumed: Mattes MI with a 32-bin joint histogram and bilinear splatting; a
+  smooth asymmetric Gaussian-blob phantom so the MI optimum is sharp and
+  rotation is observable (a symmetric sphere would not constrain it, L5).
+- assumed: tolerances 0.25 mm / 0.25° (isotropic) and spacing-scaled
+  (anisotropic) are exact expected values on a known phantom (W2), not "> 0".
+- measured (L13): the identity tolerance is 0.01 mm, not 1e-3 — 32-bin Mattes
+  MI has histogram-binning ripples that leave a ~4 µm residual at the identity;
+  sub-micron identity is below the metric's resolution and meaningless at
+  millimetre voxels. The known-transform recovery (0.25 mm) is unaffected.
+
+**Design:** [docs/registration.md](docs/registration.md) (feature, ADR-free —
+an algorithm inside `ferrum-processing`'s existing role, no layering change).
+
+### Implementation
+
+| Task | What | Criteria | PR | State |
+|---|---|---|---|---|
+| 34.T1 | `registration` module: rigid transform, Mattes MI, multi-resolution optimiser, LPS resampling | 34.1-a…d, 34.2-a…b | 1 | 🚧 |
+| 34.T2 | exact-geometry phantom tests (known transform, anisotropic, identity, determinism, negative paths) + docs + CHANGELOG | 34.1-a…d, 34.2-a…b | 1 | 🚧 |
+
+---
+
 ## Roadmap
 
 Updated 2026-11-28 (after the 0.5.0 release; Stage 33 spec G1 ✅). Order is
@@ -1419,6 +1479,17 @@ a proposal; each stage starts with its spec at gate G1. Sizes follow
   PET too (from the MR/PET assessment); hide them or offer percentile and
   SUV windows (part of Stage 21 if not done before).
 - **GUI localisation:** recorded as a separate task in Stage 18.
+
+### Demo 9 issues — triage (#77, #78, #79)
+
+Analysed 2026-12-02. Track and size per `ferrum-workflow`/`ferrum-size`;
+stages stay gated (G1/G2), only M/S features run autonomous (L61).
+
+| Issue | Capability | Track / size | Gate | Status |
+|---|---|---|---|---|
+| [#77](https://github.com/Kauter1989/ferrum/issues/77) | Registration: native rigid/affine + `register` engine kind + follow-up deltas | programme; **native rigid** is an M feature (0 surfaces), the rest is a gated stage (depends on #78) | G3 for rigid; G1/G2 for the rest | rigid = **Stage 34** (autonomous, in PR); remainder gated |
+| [#78](https://github.com/Kauter1989/ferrum/issues/78) | `ferrum-engine/2` kinds: detect, register, wsi, signal, report-draft, embed | **stage, XL** — changes the engine-protocol contract surface; one kind per PR, mock + conformance each | G1 spec, G2 design | draft spec at G1 (not started) |
+| [#79](https://github.com/Kauter1989/ferrum/issues/79) | `ferrum-wsi`: pure-Rust whole-slide reader + wgpu tiles | **stage, L/XL** — new crate/reader; `openjp2` is a native C build (L57 Windows risk); P3 exploratory | G1 spec, G2 design | draft spec at G1 (deferred, P3) |
 
 ### Stage 21 — PET quantification 📋 (draft; criteria at G1)
 

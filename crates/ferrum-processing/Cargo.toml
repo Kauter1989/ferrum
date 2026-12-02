@@ -1,6 +1,6 @@
 [package]
 name = "ferrum-processing"
-description = "Parallel volume processing algorithms: histograms, min/max bricks, ambient occlusion, filters, resampling."
+description = "Parallel volume processing algorithms: histograms, min/max bricks, ambient occlusion, filters, resampling, rigid registration."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
