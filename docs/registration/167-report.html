@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FERRUM · PR #167 — нативная жёсткая регистрация (Stage 34, #77 PR 1)</title>
+<style>
+  :root {
+    --bg: #fbfbfd; --fg: #1d1f26; --muted: #5b6070; --line: #e2e5ec;
+    --accent: #1f6feb; --ok: #1a7f37; --warn: #9a6700; --bad: #b42318;
+    --card: #ffffff; --code: #f3f4f7;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12141a; --fg: #e6e7ea; --muted: #a2a8b6; --line: #2a2e38;
+      --accent: #6ba6ff; --ok: #4ac26b; --warn: #d4a72c; --bad: #ff7b72;
+      --card: #191c23; --code: #1f232c;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 15px/1.6 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 40px 24px 80px; }
+  h1 { font-size: 30px; line-height: 1.25; margin: 0 0 8px; letter-spacing: -0.02em; }
+  h2 { font-size: 21px; margin: 44px 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+  h3 { font-size: 16px; margin: 26px 0 8px; }
+  p, li { color: var(--fg); }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  .meta { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 28px; }
+  .pill { font-size: 13px; padding: 3px 10px; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--card); color: var(--muted); }
+  .pill.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
+  .pill.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; margin: 14px 0; }
+  code, .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; }
+  code { background: var(--code); padding: 1px 5px; border-radius: 4px; }
+  pre { background: var(--code); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; overflow-x: auto; }
+  pre code { background: none; padding: 0; }
+  table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 14px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .tag { font-size: 12px; font-weight: 600; padding: 2px 7px; border-radius: 5px; white-space: nowrap; }
+  .t-block { background: color-mix(in srgb, var(--bad) 16%, transparent); color: var(--bad); }
+  .t-should { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+  .t-nit { background: color-mix(in srgb, var(--muted) 16%, transparent); color: var(--muted); }
+  .t-fixed { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
+  .grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+  .stat { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
+  .stat b { display: block; font-size: 26px; line-height: 1.2; }
+  .stat span { color: var(--muted); font-size: 13px; }
+  .diagram { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin: 16px 0; overflow-x: auto; color: var(--fg); }
+  .diagram svg { display: block; width: 100%; min-width: 720px; height: auto; font-family: -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .diagram .node { fill: var(--code); stroke: var(--line); stroke-width: 1; }
+  .diagram .node.accent { fill: color-mix(in srgb, var(--accent) 12%, var(--code)); stroke: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+  .diagram .node.strong { fill: color-mix(in srgb, var(--ok) 12%, var(--code)); stroke: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+  .diagram .n-title { fill: var(--fg); font-size: 15px; font-weight: 600; text-anchor: middle; }
+  .diagram .n-sub { fill: var(--muted); font-size: 12px; text-anchor: middle; }
+  .diagram .zone { fill: var(--muted); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; font-weight: 600; }
+  .diagram .edge { fill: none; stroke: currentColor; stroke-opacity: .45; stroke-width: 1.6; }
+  .diagram .edge.dashed { stroke-dasharray: 5 4; }
+  .diagram .e-label { fill: var(--muted); font-size: 11.5px; text-anchor: middle; }
+  .diagram-caption { color: var(--muted); font-size: 13px; margin: -4px 0 18px; }
+  ul { padding-left: 22px; }
+  li { margin: 4px 0; }
+  .note { border-left: 3px solid var(--accent); padding-left: 14px; color: var(--muted); margin: 14px 0; }
+  a { color: var(--accent); }
+  footer { margin-top: 56px; padding-top: 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>PR #167 — нативная жёсткая регистрация</h1>
+<p class="sub">Технический отчёт: архитектура, анализ кода, история ревью. FERRUM, Stage 34, issue #77 PR 1, декабрь 2026.</p>
+
+<div class="meta">
+  <span class="pill">Ветка <code>feat/registration-rigid</code> → <code>develop</code></span>
+  <span class="pill ok">Готов к мерджу (G3)</span>
+  <span class="pill">2 коммита (код + отчёт)</span>
+  <span class="pill">9 файлов, +959 / −3</span>
+  <span class="pill ok">Размер M (0 контрактных поверхностей)</span>
+  <span class="pill">Код: <code>e19a06f</code></span>
+</div>
+
+<div class="grid">
+  <div class="stat"><b>1</b><span>новый модуль (registration.rs)</span></div>
+  <div class="stat"><b>675</b><span>строк нового кода с тестами</span></div>
+  <div class="stat"><b>5</b><span>замечаний ревью</span></div>
+  <div class="stat"><b>5</b><span>исправлено до мерджа</span></div>
+  <div class="stat"><b>1</b><span>урок записан (L68)</span></div>
+</div>
+
+<h2>1. Архитектурные изменения</h2>
+
+<p>
+  Задача (#77): сравнение follow-up исследований требует двух объёмов в одной
+  системе координат. Сегодня регистрации в FERRUM нет. Этот PR добавляет
+  <strong>нативную жёсткую</strong> часть в <code>ferrum-processing</code> —
+  выравнивание по максимуму взаимной информации Мэттеса, мультиразрешение,
+  канонический LPS-фрейм, трилинейная перевыборка. Это библиотечный use case:
+  без агентской команды, без движка, без GPU, без инференса. Остальное из #77
+  (аффинная, деформируемая через kind <code>register</code>, дельты follow-up,
+  проверки качества) зависит от <code>ferrum-engine/2</code> (#78) и остаётся
+  гейтованной программой.
+</p>
+
+<h3>Добавленные модули</h3>
+<table>
+  <thead><tr><th>Модуль</th><th>Роль</th><th class="num">Строк</th><th>Ключевое</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><code>crates/ferrum-processing/src/registration.rs</code></td>
+      <td>Жёсткая регистрация (MI Мэттеса, мультиразрешение) и перевыборка на сетку fixed, в LPS.</td>
+      <td class="num">675</td>
+      <td><code>RigidTransform</code>, <code>register_rigid</code>, <code>resample_to_fixed</code>; детерминированный CPU.</td>
+    </tr>
+    <tr>
+      <td><code>docs/registration.md</code></td>
+      <td>Дизайн-документ фичи (ADR-free): конституция, алгоритм, план валидации.</td>
+      <td class="num">182</td>
+      <td>Конвенция fixed→moving; проверка конституции без «нет».</td>
+    </tr>
+  </tbody>
+</table>
+
+<h3>Изменённые модули</h3>
+<table>
+  <thead><tr><th>Модуль</th><th>Что изменилось</th></tr></thead>
+  <tbody>
+    <tr><td><code>ferrum-processing/src/lib.rs</code></td><td>+1 строка: <code>pub mod registration;</code></td></tr>
+    <tr><td><code>ferrum-processing/Cargo.toml</code></td><td>description упоминает registration (новых зависимостей нет).</td></tr>
+    <tr><td><code>dev_plan.md</code></td><td>Stage 34 (спека, критерии 34.1-a…d, 34.2-a…b) + триаж issues #77/#78/#79 в Roadmap.</td></tr>
+    <tr><td><code>docs/architecture.md</code>, <code>README.md</code></td><td>Строка возможностей <code>ferrum-processing</code> дополнена регистрацией.</td></tr>
+    <tr><td><code>CHANGELOG.md</code></td><td>Запись в <code>[Unreleased]</code>.</td></tr>
+    <tr><td><code>.claude/lessons.md</code></td><td>Урок L68 (паника lockstep-индексации двух пирамид).</td></tr>
+  </tbody>
+</table>
+
+<h3>Связи</h3>
+<div class="diagram">
+  <svg viewBox="0 0 900 250" role="img" aria-label="Поток данных регистрации: fixed и moving → пирамиды → оптимизатор MI → трансформ → перевыборка">
+    <defs>
+      <marker id="arr" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto" markerUnits="strokeWidth">
+        <path d="M0,0 L7,3 L0,6 Z" fill="currentColor" fill-opacity=".55"/>
+      </marker>
+    </defs>
+    <text class="zone" x="20" y="24">ferrum-processing · CPU · LPS</text>
+    <rect class="node" x="20" y="50" width="150" height="56" rx="9"/>
+    <text class="n-title" x="95" y="74">fixed / moving</text>
+    <text class="n-sub" x="95" y="92">Volume (domain)</text>
+    <rect class="node accent" x="220" y="50" width="160" height="56" rx="9"/>
+    <text class="n-title" x="300" y="74">build_pyramid</text>
+    <text class="n-sub" x="300" y="92">gauss + downsample ×2</text>
+    <rect class="node accent" x="430" y="50" width="180" height="56" rx="9"/>
+    <text class="n-title" x="520" y="74">Level::optimize</text>
+    <text class="n-sub" x="520" y="92">MI Мэттеса · градиент</text>
+    <rect class="node strong" x="660" y="50" width="200" height="56" rx="9"/>
+    <text class="n-title" x="760" y="74">RigidTransform</text>
+    <text class="n-sub" x="760" y="92">fixed→moving, мм</text>
+    <rect class="node" x="430" y="160" width="180" height="56" rx="9"/>
+    <text class="n-title" x="520" y="184">resample_to_fixed</text>
+    <text class="n-sub" x="520" y="202">трилинейно · фон</text>
+    <rect class="node" x="660" y="160" width="200" height="56" rx="9"/>
+    <text class="n-title" x="760" y="184">Volume на сетке fixed</text>
+    <text class="n-sub" x="760" y="202">дельты — позже (#77)</text>
+    <path class="edge" d="M170,78 L220,78" marker-end="url(#arr)"/>
+    <path class="edge" d="M380,78 L430,78" marker-end="url(#arr)"/>
+    <path class="edge" d="M610,78 L660,78" marker-end="url(#arr)"/>
+    <path class="edge" d="M760,106 L760,160" marker-end="url(#arr)"/>
+    <path class="edge" d="M660,188 L610,188" marker-end="url(#arr)"/>
+    <path class="edge dashed" d="M300,106 L300,188 L430,188" marker-end="url(#arr)"/>
+    <text class="e-label" x="345" y="150">moving</text>
+    <text class="e-label" x="775" y="138">T</text>
+  </svg>
+</div>
+<p class="diagram-caption">Сплошные стрелки — поток fixed-объёма и результата; пунктир — moving-объём в перевыборку. Оптимизатор работает на общей глубине пирамид; перевыборка применяет найденный трансформ.</p>
+
+<h3>Слои</h3>
+<ul>
+  <li><code>ferrum-processing</code> зависит только от <code>ferrum-domain</code>, <code>glam</code>, <code>rayon</code> — как и раньше. Ни I/O, ни GPU, ни UI. Проверено: <code>Cargo.toml</code> без новых зависимостей; ревьюер подтвердил слои.</li>
+  <li>Файлы парсит только <code>ferrum-io</code>, движки — только <code>ferrum-engines</code>: регистрация не трогает ни то, ни другое.</li>
+  <li>Правило рендеринга (WGSL ↔ CPU) не затронуто: пиксели не рисуются, перевыборка — преобразование данных, не image formation.</li>
+  <li>«Агенты предлагают, люди подтверждают»: это библиотека, решений не принимает, команд не добавляет.</li>
+</ul>
+
+<h2>2. Анализ кода и паттерны</h2>
+
+<h3>Конвенция трансформа (fixed→moving)</h3>
+<p>
+  <code>RigidTransform::apply</code> отображает точку fixed-фрейма в moving-фрейм:
+  <code>R·(p − centre) + centre + t</code>, вращение вокруг физического центра
+  fixed-объёма. Это конвенция ITK: перевыборка <code>moving(T(p))</code>
+  воспроизводит <code>fixed(p)</code>, и фантом, построенный как
+  <code>moving(q) = phantom(Rᵀ(q − t))</code>, выравнивается восстановлением
+  <code>T</code>. Прямое преобразование — формула Родрига; обратный логарифм —
+  через <code>Quat</code> (устойчив при θ≈180°).
+</p>
+<pre><code>pub fn apply(&self, p: Vec3) -> Vec3 {
+    self.rotation * (p - self.centre) + self.centre + self.translation
+}</code></pre>
+
+<h3>Метрика — взаимная информация Мэттеса</h3>
+<p>
+  Совместная гистограмма <code>bins×bins</code> (32) заполняется билинейным
+  сплаттингом парных нормированных интенсивностей (линейные окна Парзена).
+  <code>MI = H(p_f) + H(p_m) − H(p_fm)</code>, энтропия в <code>f64</code> —
+  чтобы оптимум был чистым (шумовой пол <code>f32</code> давал бы ложные шаги на
+  identity). Пары, чья moving-точка вне сетки, не учитываются; ниже
+  <code>min_overlap_fraction</code> метрика — <code>None</code>.
+</p>
+
+<h3>Детерминизм</h3>
+<p>
+  Пары собираются <code>rayon</code> <code>into_par_iter().filter_map().collect()</code>
+  (порядок сохраняется), гистограмма строится последовательно в порядке индексов;
+  оптимизатор последователен; <code>gaussian_smooth</code>/<code>downsample</code> —
+  поэлементные отображения без float-редукций. Число потоков не меняет результат —
+  тест сравнивает пул из 1 потока с дефолтным.
+</p>
+
+<h3>Где паттерны уместны, а где нет</h3>
+<ul>
+  <li><strong>Уместно:</strong> бандлинг <code>Level</code> (fixed/moving/centre/bins/required) держит хелперы в бюджете аргументов; нормализованный градиентный подъём с per-param масштабами и backtracking — стандарт для MI.</li>
+  <li><strong>Спорно:</strong> бины 32 и линейный сплаттинг дают рябь гистограммы ~4 мкм на identity — поэтому допуск identity 0.01 мм, а не 1e-3 (измерено, L13). Кубический Парзен сгладил бы рябь, но это больше кода; отложено.</li>
+  <li><strong>Не сделано намеренно:</strong> аффинная/деформируемая регистрация, GPU-ускорение, оракулы ITK/elastix — за рамками M-PR (гейтованная программа #77/#78).</li>
+</ul>
+
+<h3>Тесты, которые не могут не упасть</h3>
+<table>
+  <thead><tr><th>Мутация</th><th>Что падает</th></tr></thead>
+  <tbody>
+    <tr><td>Знак translation в <code>apply</code> → минус</td><td><code>a_known_rigid_transform_is_recovered</code>: ошибка = −2·t (−6 мм). Фикстура <code>pair</code> пишет обратный трансформ независимо от <code>apply</code>/<code>inverse</code> (L54), поэтому мутация ловится.</td></tr>
+    <tr><td>Старый цикл <code>0..fp.len()</code> вместо общей глубины</td><td><code>degenerate_and_low_overlap_are_named_errors</code> (fixed 32³/moving 8³): паника index-out-of-bounds. Ревьюер воспроизвёл панику до фикса и именованную ошибку после.</td></tr>
+    <tr><td>Лог-карта через skew-часть (sin θ→0)</td><td>Проверка полуоборота: <code>rotation_to_vector(Rz(π))</code> возвращал (0,0,0) вместо (0,0,π).</td></tr>
+  </tbody>
+</table>
+
+<h2>3. Этапы ревью</h2>
+<p>
+  Один прогон <code>code-reviewer</code> (2 батча, L42), находки эмпирически
+  воспроизведены в независимом scratch-крейте вне репозитория. Все 5 находок
+  исправлены до пуша; вердикт — approve. <code>security-reviewer</code> не
+  требовался: изменение только в <code>ferrum-processing</code> (не readers/agent/
+  CLI/MCP/engines/bridges/workspaces/exports/config/deps).
+</p>
+
+<h3>Находки подробно</h3>
+<table>
+  <thead><tr><th>Уровень</th><th>Находка</th><th>Решение и причина</th></tr></thead>
+  <tbody>
+    <tr><td><span class="tag t-block">blocking</span></td><td><code>mp[level]</code> паникует, когда moving-пирамида короче fixed (разноразмерная пара) — нарушает 34.1-d.</td><td><span class="tag t-fixed">Fixed.</span> Общая глубина <code>min(fp.len(), mp.len())</code>; регрессионный тест; урок L68. Ревьюер воспроизвёл панику до и именованную ошибку после.</td></tr>
+    <tr><td><span class="tag t-should">should-fix</span></td><td><code>rotation_to_vector</code> возвращал ноль при θ≈180°.</td><td><span class="tag t-fixed">Fixed.</span> <code>Quat::from_mat3().to_axis_angle()</code> — устойчивая лог-карта; тест полуоборота.</td></tr>
+    <tr><td><span class="tag t-should">should-fix</span></td><td>Дизайн-документ §3 описывал другие константы/алгоритм, чем код.</td><td><span class="tag t-fixed">Fixed.</span> Документ приведён к коду (Родриг, Quat, 1e-10/1e-11, полуоткрытый интервал, общая глубина).</td></tr>
+    <tr><td><span class="tag t-should">should-fix</span></td><td>Списки возможностей в <code>architecture.md</code>/<code>README.md</code> не упоминали регистрацию.</td><td><span class="tag t-fixed">Fixed.</span> Обе строки и description Cargo.toml дополнены.</td></tr>
+    <tr><td><span class="tag t-nit">nit</span></td><td><code>validate</code> игнорировал NaN <code>min_overlap_fraction</code>, молча отключая гейт перекрытия.</td><td><span class="tag t-fixed">Fixed.</span> Требуется конечная доля 0..=1, иначе <code>InvalidParams</code>; тесты.</td></tr>
+  </tbody>
+</table>
+
+<h3>Оценка качества</h3>
+<table>
+  <thead><tr><th>Аспект</th><th>Оценка</th><th>Обоснование</th></tr></thead>
+  <tbody>
+    <tr><td>Архитектура</td><td><span class="tag t-fixed">сильно</span></td><td>0 контрактных поверхностей, слои чисты, правило рендеринга не затронуто, ADR-free по роли крейта.</td></tr>
+    <tr><td>Корректность</td><td><span class="tag t-fixed">сильно</span></td><td>LPS-математика в мм, анизотропия, детерминизм, именованные ошибки; blocking-паника найдена и исправлена до пуша.</td></tr>
+    <tr><td>Тесты</td><td><span class="tag t-fixed">сильно</span></td><td>Точные значения на известных фантомах, независимая фикстура (L54), мутационные проверки, негативные пути.</td></tr>
+    <tr><td>Документация</td><td><span class="tag t-fixed">сильно</span></td><td>Дизайн приведён к коду; списки возможностей обновлены; CHANGELOG.</td></tr>
+    <tr><td>Процесс / верификация</td><td><span class="tag t-should">слабо</span></td><td>GPU-набор локально не прогнан: WSL 22.04 mesa 23.2 &lt; wgpu 30 (L45), CI-дистрибутив 24.04 удалён, host native-C (ring) падает под антивирусом (L57). Названо честно; GPU-половину судит CI. Изменение не трогает GPU-код.</td></tr>
+  </tbody>
+</table>
+
+<h3>Хронология</h3>
+<ul>
+  <li>Анализ issues #77/#78/#79 → триаж: #78/#79 гейтованные стадии; нативная жёсткая часть #77 — M-фича.</li>
+  <li>Спека Stage 34 + дизайн; реализация; 8 тестов зелёные на host; мутационная проверка (фикстура сделана независимой, L54).</li>
+  <li><code>code-reviewer</code>: blocking-паника + 4 находки → все исправлены, эмпирически подтверждены.</li>
+  <li>WSL: fmt/clippy/schema + все не-GPU тесты зелёные; GPU-набор заблокирован окружением (названо).</li>
+  <li>Коммит <code>e19a06f</code>, пуш, PR #167; этот отчёт — вторым коммитом.</li>
+</ul>
+
+<h2>4. Где это лежит (code map)</h2>
+<p class="note">Ссылки закреплены за коммитом кода <code>e19a06f080b42781b2fc9eaa871de646d1d96fe1</code> (registration.rs идентичен в head-коммите с отчётом). Каждая строка — диапазон, который можно открыть и прочитать.</p>
+<table>
+  <thead><tr><th>Что</th><th>Файл:строки</th><th>Символ</th><th>Почему здесь</th></tr></thead>
+  <tbody>
+    <tr><td>Трансформ fixed→moving, вращение вокруг центра</td><td><a href="https://github.com/Kauter1989/ferrum/blob/e19a06f080b42781b2fc9eaa871de646d1d96fe1/crates/ferrum-processing/src/registration.rs#L92-L100">registration.rs:92-100</a></td><td><code>RigidTransform::apply</code>, <code>inverse</code></td><td>Конвенция ITK; LPS-мм (L23)</td></tr>
+    <tr><td>Прямое преобразование (Родриг)</td><td><a href="https://github.com/Kauter1989/ferrum/blob/e19a06f080b42781b2fc9eaa871de646d1d96fe1/crates/ferrum-processing/src/registration.rs#L126-L134">registration.rs:126-134</a></td><td><code>rotation_from_vector</code></td><td>identity при |r|&lt;1e-8</td></tr>
+    <tr><td>Устойчивая лог-карта (θ≈180°)</td><td><a href="https://github.com/Kauter1989/ferrum/blob/e19a06f080b42781b2fc9eaa871de646d1d96fe1/crates/ferrum-processing/src/registration.rs#L141-L145">registration.rs:141-145</a></td><td><code>rotation_to_vector</code></td><td>Фикс should-fix: Quat вместо skew-части</td></tr>
+    <tr><td>LPS-выборка, полуоткрытые границы</td><td><a href="https://github.com/Kauter1989/ferrum/blob/e19a06f080b42781b2fc9eaa871de646d1d96fe1/crates/ferrum-processing/src/registration.rs#L148-L157">registration.rs:148-157</a></td><td><code>sample_patient</code></td><td>мм, не воксели (L18)</td></tr>
+    <tr><td>Детерминированный сбор пар</td><td><a href="https://github.com/Kauter1989/ferrum/blob/e19a06f080b42781b2fc9eaa871de646d1d96fe1/crates/ferrum-processing/src/registration.rs#L159-L176">registration.rs:159-176</a></td><td><code>collect_pairs</code></td><td>порядок rayon collect + последовательная гистограмма</td></tr>
+    <tr><td>MI Мэттеса, билинейный сплаттинг, f64</td><td><a href="https://github.com/Kauter1989/ferrum/blob/e19a06f080b42781b2fc9eaa871de646d1d96fe1/crates/ferrum-processing/src/registration.rs#L196-L223">registration.rs:196-223</a></td><td><code>mutual_information</code></td><td>чистый оптимум (L13)</td></tr>
+    <tr><td>Градиент + backtracking + подъём</td><td><a href="https://github.com/Kauter1989/ferrum/blob/e19a06f080b42781b2fc9eaa871de646d1d96fe1/crates/ferrum-processing/src/registration.rs#L271-L300">registration.rs:271-300</a></td><td><code>Level::optimize</code></td><td>бюджет сложности; per-param масштабы</td></tr>
+    <tr><td>Пирамида, независимое усечение</td><td><a href="https://github.com/Kauter1989/ferrum/blob/e19a06f080b42781b2fc9eaa871de646d1d96fe1/crates/ferrum-processing/src/registration.rs#L314-L332">registration.rs:314-332</a></td><td><code>build_pyramid</code></td><td>reuse filters/resample</td></tr>
+    <tr><td>Валидация (NaN-доля, degenerate)</td><td><a href="https://github.com/Kauter1989/ferrum/blob/e19a06f080b42781b2fc9eaa871de646d1d96fe1/crates/ferrum-processing/src/registration.rs#L346-L361">registration.rs:346-361</a></td><td><code>validate</code></td><td>фикс nit: гейт перекрытия</td></tr>
+    <tr><td>Общая глубина пирамид (без паники)</td><td><a href="https://github.com/Kauter1989/ferrum/blob/e19a06f080b42781b2fc9eaa871de646d1d96fe1/crates/ferrum-processing/src/registration.rs#L381-L404">registration.rs:381-404</a></td><td><code>register_rigid</code></td><td>фикс blocking (L68); 34.1-d</td></tr>
+    <tr><td>Перевыборка на сетку fixed, фон</td><td><a href="https://github.com/Kauter1989/ferrum/blob/e19a06f080b42781b2fc9eaa871de646d1d96fe1/crates/ferrum-processing/src/registration.rs#L412-L435">registration.rs:412-435</a></td><td><code>resample_to_fixed</code></td><td>34.2-a/b; преобразование данных</td></tr>
+    <tr><td>Независимая фикстура (L54)</td><td><a href="https://github.com/Kauter1989/ferrum/blob/e19a06f080b42781b2fc9eaa871de646d1d96fe1/crates/ferrum-processing/src/registration.rs#L483-L493">registration.rs:483-493</a></td><td><code>pair</code></td><td>обратный трансформ вне apply/inverse</td></tr>
+    <tr><td>Восстановление известного трансформа</td><td><a href="https://github.com/Kauter1989/ferrum/blob/e19a06f080b42781b2fc9eaa871de646d1d96fe1/crates/ferrum-processing/src/registration.rs#L504-L531">registration.rs:504-531</a></td><td><code>a_known_rigid_transform_is_recovered</code>, <code>recovery_holds_on_anisotropic_spacing</code></td><td>34.1-a/b; точные допуски (W2)</td></tr>
+    <tr><td>Детерминизм (пул 1 поток)</td><td><a href="https://github.com/Kauter1989/ferrum/blob/e19a06f080b42781b2fc9eaa871de646d1d96fe1/crates/ferrum-processing/src/registration.rs#L574-L587">registration.rs:574-587</a></td><td><code>registration_is_deterministic</code></td><td>34.1-c</td></tr>
+    <tr><td>Негативные пути + разноразмерная пара</td><td><a href="https://github.com/Kauter1989/ferrum/blob/e19a06f080b42781b2fc9eaa871de646d1d96fe1/crates/ferrum-processing/src/registration.rs#L589-L620">registration.rs:589-620</a></td><td><code>degenerate_and_low_overlap_are_named_errors</code></td><td>34.1-d; L68</td></tr>
+    <tr><td>Объявление модуля</td><td><a href="https://github.com/Kauter1989/ferrum/blob/e19a06f080b42781b2fc9eaa871de646d1d96fe1/crates/ferrum-processing/src/lib.rs#L11">lib.rs:11</a></td><td><code>pub mod registration;</code></td><td>+1 строка</td></tr>
+  </tbody>
+</table>
+
+<footer>
+  Источники чисел: <code>git diff --shortstat origin/develop</code> (9 файлов, +959/−3);
+  <code>git ls-files</code> / <code>wc -l</code> (registration.rs 675);
+  <code>analyze.py --stage 34</code> (6/6 критериев, exit 0);
+  <code>cargo test -p ferrum-processing</code> (8/8, ~2.7 с; 40³ ~1.36 с);
+  WSL preflight (fmt/clippy/schema + не-GPU тесты зелёные);
+  отчёт code-reviewer (2 батча). GPU-набор локально не прогнан (L45/L57) — судит CI.
+  Отчёт описывает коммит кода <code>e19a06f</code>; добавлен вторым коммитом ветки.
+  Без пациентских данных и машинных путей.
+</footer>
+
+</main>
+</body>
+</html>
