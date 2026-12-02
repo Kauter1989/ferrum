@@ -6,6 +6,10 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Native rigid registration (Stage 34, [#77](https://github.com/Kauter1989/ferrum/issues/77) PR 1, [design](docs/registration.md)). `ferrum-processing` gains `registration::register_rigid`, aligning a moving volume to a fixed one by maximising **Mattes mutual information** over a multi-resolution pyramid, in the canonical **LPS** frame — a deterministic CPU algorithm, no engine, no GPU, no inference. The recovered rigid transform (rotation about the fixed volume's centre + translation, millimetres) maps fixed-frame points to moving-frame points; `registration::resample_to_fixed` resamples the moving volume onto the fixed grid by trilinear interpolation, with out-of-bounds samples as background. On known phantoms the transform is recovered within 0.25 mm / 0.25° (isotropic) and a spacing-scaled tolerance (anisotropic), the identity within 0.01 mm, and the result is identical across thread counts; degenerate volumes and insufficient overlap are named errors. This is the first PR of #77 — affine, deformable (a `register` engine kind), follow-up deltas and quality checks are a gated programme that depends on `ferrum-engine/2` (#78).
+
 ## [0.5.0] — 2026-11-28
 
 ### Added

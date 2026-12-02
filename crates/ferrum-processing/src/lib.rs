@@ -8,6 +8,7 @@ pub mod ambient_occlusion;
 pub mod bricks;
 pub mod filters;
 pub mod histogram;
+pub mod registration;
 pub mod resample;
 
 pub use ambient_occlusion::{AmbientOcclusion, AoParams};

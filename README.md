@@ -555,7 +555,7 @@ flowchart LR
 | Crate | Responsibility |
 |---|---|
 | `ferrum-domain` | Volume, window/level, transfer function, render settings, clipping, camera, slice geometry, annotations, eraser mask, patient geometry, label maps and segments. Also the `VolumeRepository` port. No I/O. |
-| `ferrum-processing` | Histogram, brick grid, ambient occlusion, filters and resampling, parallelised with rayon |
+| `ferrum-processing` | Histogram, brick grid, ambient occlusion, filters, resampling and native rigid registration (Mattes mutual information, LPS frame), parallelised with rayon |
 | `ferrum-io` | DICOM and NIfTI repositories (dicom-rs): scanning, series grouping, slice ordering, parallel decoding; NIfTI label maps; annotation JSON; workspaces and their change notifications |
 | `ferrum-render` | Frame model shared by GPU and CPU, WGSL shaders, the wgpu renderer (feature `gpu`) and the CPU ray caster |
 | `ferrum-engines` | Segmentation engines: the `ferrum-engine/1` HTTP client, a mock engine without a model, a reference server and a conformance suite |
