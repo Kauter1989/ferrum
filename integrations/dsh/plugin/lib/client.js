@@ -404,6 +404,12 @@ window.__ModuleLoader__.load({
 			const viewRef = React.useRef(null);
 			const sliceRef = React.useRef(0);
 			const modeRef = React.useRef("mpr");
+			// The live poll's baseline (36.1-b): the last host revision applied,
+			// and the panel's own plane/window values to diff the host state
+			// against, so the echo of a pushed input changes nothing (28.2-a).
+			const revRef = React.useRef(null);
+			const planeRef = React.useRef("axial");
+			const windowRef = React.useRef(null);
 
 			modeRef.current = mode;
 
@@ -517,6 +523,115 @@ window.__ModuleLoader__.load({
 		}, []);
 		React.useEffect(() => () => clearTimeout(refreshTimer.current), []);
 
+		/**
+		 * Live sync — the poll-by-rev fallback of 36.1-b/36.1-c. The host has
+		 * no push channel yet (the SSE/WS transport and its ADR are a later
+		 * PR), so the poll timer reads /api/state and a changed `rev` applies
+		 * the host state to the local renderer: an agent's `view set` or a new
+		 * mask appears without a reconnect. The voxels are never re-fetched;
+		 * only the state and the whole label grid travel again (the dirty-box
+		 * partial upload is 36.2). The camera is NOT synced: orbit/zoom stay
+		 * local until the panel pushes its camera to the host (37.2).
+		 */
+		const syncFromHost = React.useCallback(async () => {
+			const gen = sessionGen.current;
+			const clean = originRef.current.trim().replace(/\/+$/, "");
+			const secret = tokenRef.current.trim();
+			const view = viewRef.current;
+			const info = dimsRef.current;
+			if (!view || !info || !isLoopback(clean) || !tokenLooksValid(secret)) return;
+			try {
+				const stateResponse = await fetch(clean + "/api/state?token=" + encodeURIComponent(secret));
+				if (stateResponse.status === 401) {
+					// The rotating token may have just turned over: the existing
+					// refresh path recovers it. A dead boot token needs a Connect;
+					// either way the last good render stays on screen.
+					refreshToken();
+					return;
+				}
+				if (!stateResponse.ok) return;
+				const st = await stateResponse.json();
+				if (typeof st.rev !== "number" || st.rev === revRef.current) return;
+				const labResponse = await fetch(clean + "/api/labels?token=" + encodeURIComponent(secret));
+				if (!labResponse.ok) return;
+				const labBytes = await labResponse.arrayBuffer();
+				// A reconnect while the fetches were in flight: the new session
+				// owns the renderer now, so this stale state is dropped.
+				if (sessionGen.current !== gen) return;
+				// set_labels replaces the segment set, so the metadata goes after
+				// it — the same order as the connect flow.
+				view.set_labels(new Uint32Array(info.dims), new Uint8Array(labBytes));
+				const items = (st.segments && st.segments.items) || [];
+				for (const seg of items) {
+					try {
+						view.set_segment(
+							seg.label,
+							seg.name || "Segment " + seg.label,
+							new Uint8Array(seg.color || [230, 85, 75]),
+							seg.visible !== false,
+							seg.opacity != null ? seg.opacity : 0.5
+						);
+					} catch (segErr) {
+						/* an empty segment (its label is absent from the grid) is
+						   skipped, so one bad segment cannot disable the overlay */
+					}
+				}
+				const ov = st.overlays || {};
+				const shown = ov.segments_shown !== false && items.length > 0;
+				const fillOpacity = ov.fill_opacity != null ? ov.fill_opacity : 0.5;
+				const style = ov.style || "fill_outline";
+				view.set_overlay(shown, fillOpacity, style);
+				overlayRef.current = { shown, fill: fillOpacity, style };
+				setOverlayShown(shown);
+				setOverlayStyle(style);
+				setOverlayFill(fillOpacity);
+				// View fields: each is applied only when it differs from the
+				// panel's own current value, so the echo of the panel's pushed
+				// inputs is a no-op and the person's next input wins (28.2-a).
+				if (typeof st.component === "string" && st.component !== modeRef.current) {
+					try {
+						view.set_mode(st.component);
+						modeRef.current = st.component;
+						setMode(st.component);
+					} catch (modeErr) {
+						/* an unknown component keeps the current mode (F1) */
+					}
+				}
+				if (
+					typeof st.plane === "string" && typeof st.slice_index === "number" &&
+					(st.plane !== planeRef.current || st.slice_index !== sliceRef.current)
+				) {
+					try {
+						view.set_slice(st.plane, st.slice_index);
+						planeRef.current = st.plane;
+						sliceRef.current = st.slice_index;
+					} catch (sliceErr) {
+						/* an unknown plane or index keeps the shown slice */
+					}
+				}
+				const win = st.window;
+				const localWin = windowRef.current;
+				if (
+					win && typeof win.center === "number" && typeof win.width === "number" &&
+					(!localWin || win.center !== localWin.center || win.width !== localWin.width)
+				) {
+					try {
+						view.set_window(win.center, win.width);
+						windowRef.current = { center: win.center, width: win.width };
+					} catch (winErr) {
+						/* the module keeps its window on a bad value */
+					}
+				}
+				// The revision is committed only after the state reached the
+				// renderer, so a failed apply is retried on the next tick instead
+				// of being skipped as already seen.
+				revRef.current = st.rev;
+			} catch (e) {
+				/* a transient host hiccup must not blank the panel: the last good
+				   render stays and the next tick retries the same revision */
+			}
+		}, [refreshToken]);
+
 		const connect = React.useCallback(async () => {
 				const clean = origin.trim().replace(/\/+$/, "");
 				const secret = token.trim();
@@ -534,6 +649,10 @@ window.__ModuleLoader__.load({
 				draftRef.current = null;
 				annotationsRef.current = [];
 				setAnnotations([]);
+				// A new session starts from its own state: the old revision and
+				// plane must not leak into the live poll (36.1-b).
+				revRef.current = null;
+				planeRef.current = "axial";
 				setStatus("loading the renderer…");
 				try {
 					const wasm = await loadWasm(clean);
@@ -571,6 +690,7 @@ window.__ModuleLoader__.load({
 					}
 					view.set_volume(new Uint32Array(header.dims), new Float32Array(header.spacing_mm), voxels);
 					view.set_window(header.value_range[0], header.value_range[1]);
+					windowRef.current = { center: header.value_range[0], width: header.value_range[1] };
 					// The measurement overlay maps the host's millimetre points and
 					// the draft's pixels through the grid it was loaded with.
 					dimsRef.current = { dims: header.dims, spacing: header.spacing_mm };
@@ -620,20 +740,30 @@ window.__ModuleLoader__.load({
 						setOverlayShown(shown);
 						setOverlayStyle(style);
 						setOverlayFill(fillOpacity);
+						// The revision whose segments/overlay connect just applied:
+						// the live poll starts from here (36.1-b). If the state or
+						// the labels failed, revRef stays null and the first poll
+						// applies the host state in full.
+						if (typeof st.rev === "number") revRef.current = st.rev;
 					} catch (labErr) {
 						/* no segmentation or host state: the overlay stays off */
 					}
 					setStatus(view.adapter_info() + " · " + header.dims.join("×") + " · " + header.value_unit);
 					draw();
-					// The measurements the host already holds, then a light poll so
-					// an agent's drawn annotations appear too (the endpoint refreshes
-					// the workspace on every read).
+					// The measurements the host already holds, then the live poll
+					// (36.1-b/c, the poll-by-rev fallback): every tick reads
+					// /api/state and applies a changed rev; the annotations ride
+					// the same timer at their old 5 s cadence (every tenth tick).
 					fetchAnnotations();
 					clearInterval(pollTimer.current);
 					const gen = sessionGen.current + 1;
+					let ticks = 0;
 					pollTimer.current = setInterval(() => {
-						if (sessionGen.current === gen) fetchAnnotations();
-					}, 5000);
+						if (sessionGen.current !== gen) return;
+						syncFromHost();
+						ticks += 1;
+						if (ticks % 10 === 0) fetchAnnotations();
+					}, 500);
 					// start keeping the token alive (the first refresh learns the TTL)
 					clearTimeout(refreshTimer.current);
 					sessionGen.current += 1;
@@ -642,7 +772,7 @@ window.__ModuleLoader__.load({
 					setError(e && e.message ? e.message : String(e));
 					setStatus("failed");
 				}
-			}, [origin, token, renderMode, draw]);
+			}, [origin, token, renderMode, draw, syncFromHost]);
 
 			// Send a view input to the host (the person's change). The host is the
 			// source of truth; the local renderer is kept in step optimistically.
@@ -677,7 +807,12 @@ window.__ModuleLoader__.load({
 					/* host unreachable: the last values stay on screen */
 				}
 			}, []);
-			React.useEffect(() => () => clearInterval(pollTimer.current), []);
+			React.useEffect(() => () => {
+				clearInterval(pollTimer.current);
+				// An in-flight sync must not apply to a page that is gone: the
+				// generation guard drops it (36.1-b).
+				sessionGen.current += 1;
+			}, []);
 
 			/**
 			 * Commit a measurement: the host measures on its active plane's
