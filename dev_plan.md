@@ -1362,9 +1362,192 @@ compaction keeps review boundaries.
 
 ---
 
+## Demo 10 programme — lung-nodule assessment in DSH (stages 35–40) 📋
+
+Requested by the user 2026-12-05 after the Demo 10 gap analysis
+(`reports/ferrum-demo10-phases.html`, outside the repo). The demo: a prompt in
+DeepSeek Harness → the agent loads FERRUM, picks the best engine/model,
+segments lung nodules with a **live** WebGPU MPR view, an **active** in-render
+control surface and real-time commentary → measures, annotates and computes
+metrics → one table, analysis and recommendations. The measurement half is
+built (Stages 15, 17, 18, 26, 28, 29, 33); the missing half is the **live
+session, the control parity, the explainable engine choice, the nodule
+package, the unified table/report and the orchestration**. Six new stages
+close it. Order is a proposal; each stage starts with its spec at G1. Sizes
+follow `ferrum-size`; every stage is a contract surface → track **stage**,
+mode **gated** (G1/G2/G3), except the `small` artifact fix in 37.6.
+
+**Waves:** 0 — small panel fixes (37.6, MPR wheel/layout); 1 — 35 + 36.1–36.2
++ 37.1 core + 38.1 (+ 16.1–16.4); 2 — 36.3–36.4 + 37.2–37.5 + 38.2–38.5 +
+39.1–39.2; 3 — 39.3–39.5 + 40. Critical path: **36** (without live sync the
+panel cannot show the agent's work). Enablers from the existing plan:
+16.1–16.4 (review), 19 (textures/change-over-time, v2), 34/#77 (registration/
+follow-up, v2), #78 `detect`/`report-draft` kinds (v2). PET (21/22) is out of
+the CT demo. **Acceptance criterion of the programme: a working demo of the
+full scenario, recorded (video + replayable session) and delivered.**
+
+**Constitution guard (G1, decided):** the clinical layer (category/stage/
+recommendations) is **variant A** — a separate harness skill *outside*
+FERRUM, consuming FERRUM facts, emitting cited, versioned rule-based
+**proposals** that a person confirms. FERRUM's safety rules
+(`skills/ferrum/reference/safety.md`, `commands.md`: never a diagnosis, a
+likelihood, a treatment recommendation, a nodule category/stage) are **not
+amended**; radiomics stays quantitative (no classification). Variant B
+(inside FERRUM) would need an ADR + explicit user consent and is **not
+chosen**. Rule sources (ACR Lung-RADS v2022, RECIST 1.1, IASLC TNM 9) are
+fixed and cited at G1 of Stage 39; no thresholds enter code/skill before
+that. Privacy: the demo runs on public de-identified data (MSD Task06 Lung)
+and phantoms; no patient identifiers reach the cloud LLM (cross-border
+inference); the identifier scan covers narration, report and commentary.
+
+## Stage 35 — Explainable engine and model selection 📋 (stage, gated)
+
+**Why.** "The best model/engine is determined" is today a prose table (S0,
+`docs/segmentation-scenarios.md`) plus `engine_url` = first allow-listed
+(`crates/ferrum-agent/src/commands/engine.rs`). Make the choice a
+deterministic, explainable command whose reasons appear in the demo
+narration. **No new engines/models are added** — the choice is over the
+bridges already connected (nnInteractive, TotalSegmentator incl.
+`lung_nodules`, MONAI Label, mock/fake).
+
+| # | User story | Acceptance criteria (proposed; confirmed at G1) |
+|---|---|---|
+| 35.1 | As an **operator**, I want a capability catalog so the system knows which engine covers "lung nodules". | [35.1-a] An operator-side catalog `ferrum-engine-catalog/1` (JSON in the operator config): per engine {url, task_tags[], labels/model, licence, research_only, deterministic, measured_peak_mib, measured_seconds, prompt_kinds, source: measured\|passport}. **The `ferrum-engine/1` protocol is unchanged.** [35.1-b] `engine list`/`engine info` carry task_tags from the catalog; without a catalog the behaviour is today's plus a "no catalog" warning. [35.1-c] The catalog is schema-validated; an unknown task is `bad_request` listing the known ones; the identifier scan passes. |
+| 35.2 | As an **agent**, I want to pick the best engine for a task with reasons. | [35.2-a] `engine recommend` (task, modality?, gpu_budget_mib?, allow_research_only?, prefer?) → a ranked list {engine, score, reasons[]}; deterministic order: capability match → licence gate → VRAM fit (measured peak ≤ budget) → determinism → prompt kinds → measured time; tie-break by name. [35.2-b] `engine select` = recommend + the session default; an explicit `engine` override still wins; reasons enter the envelope and the narration (36.4). [35.2-c] JSON Schema in `schema.rs`, `commands.json`/`commands.md` regenerated, `docs/agent-cli.md` updated; CLI = MCP; contract tests on mock engines (research-only, no automatic, VRAM too big, deterministic=false). [35.2-d] No LLM/inference in Rust; "better by accuracy" is never claimed without field measurements (L13); an accuracy rank is a separate measured catalog, marked as such. |
+| 35.3 | As a **skill developer**, I want the choice procedure and an eval. | [35.3-a] The S0 prose table becomes a procedure: recommend → show reasons → ask the user when only a research-only engine fits (as today). [35.3-b] An eval "engine choice": ≥3 tasks with a known correct pick on mock engines; the grader checks the command and the reasons. |
+
+**Dependencies:** 17.2 (`engine list`), 17.6 (`scripts/benchmark_engines.py`),
+23 (GPU groups/lease). **Size:** L, 3 PRs — (1) catalog + info/list + schema;
+(2) recommend/select + contract tests; (3) skill + eval + docs.
+**Out of scope:** a `tasks` field in `/v1/info` (protocol bump → later, or
+#78); new engines/models; multi-channel input; accuracy ranking without
+field data; auto-starting bridges (operator configuration, not a command).
+**Clarifications (proposed at G1):** catalog operator-side, no protocol
+change; ranking deterministic and explainable; licence is a gate, not a
+rank; measured VRAM preferred over passport.
+
+## Stage 36 — Live demo session: sync, progress, narration, smoothness 📋 (stage, gated)
+
+**Why.** The browser panel is connect-once: it reads `/api/state` and
+`/api/labels` only at Connect and polls `/api/annotations` every 5 s
+(`integrations/dsh/plugin/lib/client.js`); an agent `view set` or a new mask
+never reaches the renderer without a reconnect. There is no push channel
+(no WS/SSE in `ferrum-view/1`), no commentary surface, no interpolation.
+This stage wires the live half. **Size XL, 5 PRs; an ADR for the transport.**
+
+| # | User story | Acceptance criteria (proposed; confirmed at G1) |
+|---|---|---|
+| 36.1 | As a **viewer**, I want the panel to show what the agent does without reconnecting. | [36.1-a] ADR: a push channel for `ferrum-view/1` (SSE `/api/stream` or WS) carrying {state, labels, progress, narration, seq, rev}; a poll-by-rev fallback; the single-threaded host loop (`crates/ferrum-view/src/server.rs`) is revisited or the stream runs on its own thread; loopback + token, `no-store`, privacy. [36.1-b] The panel subscribes and applies state/labels without reconnect; an agent `view set` is visible within a measured latency budget (target ≤ 200 ms, L13); the person's next input wins (28.2-a). [36.1-c] A change reaches every client; `/api/frame.png` and `/api/events` also refresh, or push replaces poll. |
+| 36.2 | As a **viewer**, I want to watch the mask grow and see progress/cancel. | [36.2-a] wasm `set_labels_box(dims, box, u8)` + host `/api/labels?box=&rev=` (the dirty-box path exists in `crates/ferrum-view/src/gpu.rs`, not bound to JS); an interactive prompt's changed box updates the overlay live. [36.2-b] A progress route in the host (`/api/jobs` or progress events) fed from engine status / MCP progress; the panel shows a bar/message/GPU-wait. [36.2-c] An agent cancel command (`segment cancel`/`engine cancel`): schema, CLI = MCP, contract test; a cancelled job creates no segment (as 16.6-m). [36.2-d] An automatic job streams partial labels as ready, or progress without a mask; marked "partial". |
+| 36.3 | As a **viewer**, I want smooth transitions, not jumps. | [36.3-a] Tween of ViewState (slice_index, window, camera) with easing; fly-to a nodule (target/distance from the `segment shape` centroid); fade-in of new mask voxels. Interpolation changes **state only**, never the image-formation model — the rendering rule and GPU/CPU parity are untouched. [36.3-b] A "follow mode": the view follows the agent's focus; the person's next input disables it without a lock; a mode indicator. [36.3-c] Budget: local render ≥ 60 fps during tween (measured on the reference GPU); interactive reduced-resolution preserved. |
+| 36.4 | As a **demo host**, I want commentary in the panel and a fallback if the GPU/network fails. | [36.4-a] A workspace artifact `demo-session.json` + `narration.jsonl` (ferrum-io, versioned): steps {id, phase, text, view_target?, segment?, ts, actor}; a command `demo step`/`session narrate` (schema, CLI = MCP); the identifier scan covers the text. [36.4-b] The panel shows a narration feed synced with the steps (36.1); the text is a proposal, not a decision. [36.4-c] A recorded session (steps + states + narration) replays deterministically with pause/step/speed; the replay needs no GPU/engine; marked "replay". |
+| 36.5 | As a **DSH integrator**, I want an agent↔panel bridge without manual url+token. | [36.5-a] Verify the available DSH services for agent↔panel (skill `dsh-doc`) at G2; if present, the plugin host half gets tools/commands; if not, narration flows through the artifact + view host (no DSH API dependency). [36.5-b] url+token reach the panel automatically within loopback/rotating-token (29.4). |
+
+**Dependencies:** 28/29 (ViewState, full state/labels), 16.8 (watcher), 17.2
+(job progress), 23 (GPU lease). **PR split:** 1 transport+sync (ADR);
+2 partial labels+progress+cancel; 3 tween/follow; 4 narration+replay;
+5 DSH bridge. **Out of scope:** remote exposure/TLS; several viewers per
+host; a WebGL fallback (the panel is WebGPU; degradation is the host page /
+CPU, marked). **Risks:** host concurrency; WebGPU availability; privacy of
+commentary through a cloud LLM; size XL → the split is mandatory (L36).
+
+## Stage 37 — MPR control parity in the browser panel 📋 (stage, gated)
+
+**Why.** The demo requires an **active** control surface inside the WebGPU
+render that duplicates the desktop MPR controls. Today the panel has mode
+buttons, a technique select, a measurement-tool select, a global overlay
+toggle/style/fill, a TF editor and an annotation text list; it lacks slice
+sliders, window/level controls+presets+drag, plane switch (2D is hardcoded
+axial), 2D zoom/pan, crosshair/navigate_to, a per-segment list, probe
+readout and the 3D controls. The MPR wheel drives the 3D camera even over
+slice quarters, and the quadrant order differs from the desktop.
+
+| # | User story | Acceptance criteria (proposed; confirmed at G1) |
+|---|---|---|
+| 37.1 | As a **clinician in a harness**, I want the desktop's controls in the render. | [37.1-a] Slice sliders/scrubber per plane (three in MPR); the wheel over a slice scrolls **that** plane. [37.1-b] Window/Level sliders + presets (full_range/brain/soft_tissue/lung/bone) + drag on the image; a W/L readout. [37.1-c] Plane switch for 2D; 2D zoom/pan (Ctrl+wheel, drag, double-click reset, zoom/fit buttons). [37.1-d] Probe readout (value + unit). [37.1-e] A per-segment list: colour/name/visibility/opacity/ml/metrics/history/Confirm-Reject (host-decisions 16.7); selected_segment mirroring. [37.1-f] 3D: technique sliders, Opacity/Brightness/Quality, AO, clipping (view cut/clip-box/oblique), eraser, view presets, reset camera. [37.1-g] Each control sends input to the host (`POST /api/input`) and/or the local wasm API; state reflects ViewState; controls are **never disabled while the agent works**. |
+| 37.2 | As a **clinician**, I want desktop-like MPR navigation. | [37.2-a] Crosshair in MPR + `navigate_to` (a click/right-click on a slice moves the other planes); per-quarter wheel/drag. [37.2-b] The quadrant layout matches the desktop/host (axial/3D/coronal/sagittal) or is explicitly configurable; a parity test. [37.2-c] `camera_changed` originates from the panel (orbit/zoom pushed to the host) so the agent sees the person's 3D view. |
+| 37.3 | As a **viewer**, I want to know who drives and to take over. | [37.3-a] Controls stay active; conflicts resolve by 28.2-a (the person's next input wins); an indicator "agent/person drives" + a take-over/return button; agent-driven changes animate (36.3). |
+| 37.4 | As an **agent**, I want to set a transfer function deterministically. | [37.4-a] G1 decision: TF stays panel-local (the agent drives presets only) or joins ViewState (a minor contract bump + conformance). Recommendation: optional `tf_points` in ViewState. |
+| 37.5 | As a **maintainer**, I want the controls tested and parity kept. | [37.5-a] A headed-browser automated test per control group (29.5-b infrastructure); visual-check (L1); GPU/CPU parity unchanged (controls add no shader). [37.5-b] Native `select` styled for the panel theme (L35). |
+| 37.6 | As an **operator**, I want the overlay/TF not silently disabled by a stale artifact. | [37.6-a] **small, first:** rebuild `integrations/dsh/panel/ferrum_wasm.js` (`build.cmd`) + a smoke check that the glue exposes `set_labels/set_segment/set_overlay/tf_*` (pytest/CI), so a stale artifact cannot recur. |
+
+**Dependencies:** 29 (panel), 36.1 (live sync). **Size:** L/XL, 5 PRs —
+1 artifact+smoke (small); 2 slices/W-L/plane/zoom/probe; 3 segments+3D+
+clipping; 4 crosshair/layout/camera; 5 TF contract+tests. **Out of scope:**
+the host-page iframe as a substitute (blocked by the secure context, L30);
+new image-formation code. **Risks:** size (L36); layout change → parity test.
+
+## Stage 38 — Nodule measurement and annotation package 📋 (stage, gated)
+
+**Why.** "Measurements, annotations, metrics" should be one reproducible
+package: measure → annotate → locate → profile → show. Everything is
+**quantitative, from voxels**, with units and uncertainty; the category/
+stage is computed by Stage 39, not here (radiomics stays "no classification").
+
+| # | User story | Acceptance criteria (proposed; confirmed at G1) |
+|---|---|---|
+| 38.1 | As a **clinician**, I want the nodule marked (axes, pleura distance, a label with numbers) right after segmentation. | [38.1-a] `annotate nodule` (segment, kinds?) → from the `segment shape` endpoints: distance long/short axis on `axes_slice_number`, a distance to the pleura (from `segment distance` points), a text label with the key numbers; all `proposed`, agent provenance, lineage (33); idempotent/refreshable on re-call; CLI = MCP, schema, privacy. [38.1-b] The annotations show in the panel and desktop on the right slices; confirm/reject via host-decisions. |
+| 38.2 | As a **clinician**, I want to know where the nodule is (lobe/segment). | [38.2-a] `segment locate` (segment, anatomy?) → lobe/segment by overlap with anatomical segments (TotalSegmentator `total`/`lung_vessels`), laterality; a proposal with uncertainty and source (which labels/atlas); without anatomy — "not assessed", never a guess. [38.2-b] The overlap convention (nodule over lung; one voxel = one label) is documented and tested. |
+| 38.3 | As an **analyst**, I want a nodule profile in one call, versioned. | [38.3-a] A `nodule` profile v0.1 in ferrum-radiomics: mean_diameter_mm = (long+short)/2, solid_share, distance_to_pleura_mm, HU-range shares (calcification/fat/air as **ranges, not diagnoses**), sphericity/solidity/elongation (reused), optional texture from 19; version + params + provenance; the "not clinical thresholds" marking stays. [38.3-b] CLI = MCP, schema, commands.json/md, contract tests on a phantom with known answers; privacy. |
+| 38.4 | As a **clinician in a harness**, I want to confirm/reject in the panel. | [38.4-a] Nodule annotations + metrics + Confirm/Reject in the panel (host-decisions 16.7); the review status is visible; a decision writes the workspace and audit (as the desktop). |
+| 38.5 | As an **agent**, I want to fix an annotation's geometry, not recreate it. | [38.5-a] `annotate move` (id, points) — parity with the desktop Move tool; a lineage entry; only own/requested items. [38.5-b] Mask-voxel lineage stays a deferred follow-up (33 stores segment metadata, not voxel history). |
+
+**Dependencies:** 17.8 (`segment distance`, `solid_min`), 18 (radiomics),
+33 (lineage), 16.7 (decisions), 37 (panel). **Size:** L, 4 PRs —
+1 annotate nodule+move; 2 locate+overlap; 3 profile nodule; 4 panel review.
+**Out of scope:** category/stage/recommendations (39); texture/IBSI (19, v2);
+growth/doubling-time/registration (34/#77, 19.9, v2); 3D annotations (all
+five kinds stay on one slice). **Risks:** lobe-label availability; the
+overlap convention; "no classification" in radiomics.
+
+## Stage 39 — Unified metrics table and physician report 📋 (stage, gated)
+
+**Why.** "Metrics in one table, analysis, recommendations" and "describe the
+lesion conveniently for a physician". FERRUM supplies **facts and the
+table**; the clinical interpretation is a **separate layer** (variant A)
+with versioned, cited rules, outputs as proposals, confirmed by a person.
+
+| # | User story | Acceptance criteria (proposed; confirmed at G1) |
+|---|---|---|
+| 39.1 | As a **clinician**, I want all nodules × features in one table. | [39.1-a] `metrics table` (workspace, segments?, profile, studies?) → an aggregate of every segment × feature {value, unit, profile, version, params, provenance, status, warnings}; JSON + CSV; optional per-study columns (after 19.9/34); CLI = MCP, schema, privacy. [39.1-b] A panel table UI: sort, filter, highlight warnings, review status. |
+| 39.2 | As a **clinician**, I want a human-readable report with key images. | [39.2-a] `export report` (formats html/md/json): a de-identified header, key images (MPR/3D at the nodule), the table, a narrative template **from facts** (size/density/shape/location/margins), a disclaimer, the review status; formalise the `Exporter` port (`docs/vision.md`); the identifier scan passes. [39.2-b] Metrics in the bundle (19.10) and SR (angles/text — extend or explicitly out). |
+| 39.3 | As a **clinician**, I want a category/stage/recommendation as a grounded proposal, not a diagnosis. | [39.3-a] **Variant A:** a separate harness skill "clinical interpretation" **outside FERRUM** (per `docs/agent-skill.md`): versioned rule tables (Lung-RADS v2022, RECIST 1.1, TNM 9 T-descriptors) with citations; input = FERRUM facts JSON; output = category/interval as a **proposal** with sources and a disclaimer; a person confirms; FERRUM's safety rules are unchanged. [39.3-b] An eval: the grader checks a citation + proposal status, no ungrounded diagnosis, no treatment recommendation without a rule. [39.3-c] Variant B (inside FERRUM) only with an ADR + explicit user consent to amend the constitution — **not chosen**. Variant C (engine `report-draft`, #78) is a later option. |
+| 39.4 | As a **clinician**, I want the limits of "stage" stated. | [39.4-a] For one CT nodule: a T-descriptor by size (TNM 9) + a Lung-RADS-like category (screening context) + a follow-up interval per rules; **N/M are not assessed** (no data) → an explicit limitation in the report; full staging needs PET (21/22) + follow-up (34/#77) + clinical data outside FERRUM. |
+| 39.5 | As a **viewer**, I want the table and the category proposal in the panel. | [39.5-a] The table + a "category proposal" card with a citation and Confirm/Reject (host-decisions); the agent narration in the feed (36.4). |
+
+**Dependencies:** 18/19, 38, 16.7, 36. **Size:** L/XL, 4 PRs — 1 metrics
+table; 2 export report + Exporter; 3 clinical skill + evals (outside FERRUM);
+4 panel. **Out of scope:** a diagnosis/likelihood/treatment directive; full
+TNM; rule thresholds before G1 sourcing. **Risks:** constitution/medical-
+legal; rule sourcing/versioning (fix the primary sources at G1); the eval
+"no diagnostic wording" needs an explicit carve-out for cited proposals.
+
+## Stage 40 — End-to-end DSH scenario and demo reliability 📋 (stage, gated)
+
+**Why.** Assemble 35–39 into one scenario the agent runs from the step-0
+prompt, with the panel opening itself, narration, evals and a field run —
+plus the fallbacks so the demo does not fail on stage.
+
+| # | User story | Acceptance criteria (proposed; confirmed at G1) |
+|---|---|---|
+| 40.1 | As an **agent**, I want a step-by-step nodule-assessment scenario with commentary templates. | [40.1-a] A skill scenario "lung-nodule assessment": open → select engine (35) → detect-split-refine (S3) → measure/annotate (38) → table/report (39) → review; narration templates for 36.4; safety references. |
+| 40.2 | As a **DSH integrator**, I want the agent to open the panel and run the scenario itself. | [40.2-a] Agent-facing plugin tools/commands: open the panel, pass url+token, start the scenario, narrate; auto-start `view serve` or an instruction; the plugin host half gets an API (today empty). |
+| 40.3 | As an **operator**, I want the demo on public data with no identifier leak to the cloud LLM. | [40.3-a] The demo on MSD Task06 Lung (public, de-identified) + phantoms; **no patient data to the cloud LLM** (cross-border inference); the identifier scan covers narration/report/commentary; an operator config for the demo. |
+| 40.4 | As a **maintainer**, I want an eval with known answers on a nodule task. | [40.4-a] An end-to-end eval: nodule size, category-by-rule, required commands, no ungrounded diagnosis, review respected; a nodule task added to `evals/tasks.json` (today sphere/cube); S3 field-verified (today "components only"). |
+| 40.5 | As a **demo host**, I want fallbacks and a verified run on my machine. | [40.5-a] A recorded session + replay (36.4); CPU/fake-engine degradation, marked; a latency budget; a field run on the user's machine (RTX 3080 / VM 24 GB) per `ferrum-field-test`; GPU tests are not green locally (L45/L57/L60) → CI + field. [40.5-b] A WebGPU availability check + a fallback plan; the iframe fallback is blocked (L30) — do not rely on it. |
+
+**Dependencies:** 35–39. **Size:** M/L, 3 PRs — 1 skill + plugin tools;
+2 evals + data; 3 field + reliability. **Out of scope:** new engines, clinical
+rules or rendering (40 assembles 35–39); full staging (PET, v3).
+**Programme deliverable:** a working, **recorded** demo (video + replayable
+session) of the full scenario, delivered to the user.
+
+---
+
 ## Roadmap
 
-Updated 2026-11-28 (after the 0.5.0 release; Stage 33 spec G1 ✅). Order is
+Updated 2026-12-05 (Demo 10 programme added: stages 35–40; after the 0.5.0
+release; Stage 33 spec G1 ✅). Order is
 a proposal; each stage starts with its spec at gate G1. Sizes follow
 `ferrum-size`. Rows marked ✅ are delivered; the rest are upcoming.
 
@@ -1384,6 +1567,7 @@ a proposal; each stage starts with its spec at gate G1. Sizes follow
 | 10 | Stage 28 — drive the view: `ferrum-view/1` ViewState and agent commands ([#70](https://github.com/Kauter1989/ferrum/issues/70)) | 🚧 in develop (#116 merged); gated | ViewState + agent commands delivered (#116); the gated stage's remainder is in progress |
 | 11 | Stage 29 — the view everywhere: full streaming, the browser panel, hardening | ✅ done (PRs #123, #126, #125, #124, #127, #129, #130) | closes the out-of-scope of Stages 25–26 and the #91 follow-ups |
 | 12 | Stage 33 — annotation and segment-metadata lineage (spec G1 ✅ 2026-11-22) | stage, L/XL, gated | requested by the user after 0.4.0; the content history of every marked sample; G2 design next |
+| 13 | **Demo 10 programme — stages 35–40** (lung-nodule assessment in DSH): engine select (35), live session (36), MPR control parity (37), nodule package (38), table+report+clinical skill (39), DSH orchestration (40) | programme, L/XL per stage, gated | requested by the user 2026-12-05; criterion = a working **recorded** demo; waves 0–3, critical path 36; clinical layer = variant A (outside FERRUM), constitution unchanged |
 
 ### Backlog (feature or small, any time)
 
