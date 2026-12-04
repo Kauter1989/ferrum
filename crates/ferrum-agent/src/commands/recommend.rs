@@ -79,7 +79,12 @@ fn candidate_urls(config: &AgentConfig) -> Vec<String> {
     let mut urls = config.engines.clone();
     if urls.is_empty() {
         if let Ok(u) = std::env::var("FERRUM_ENGINE_URL") {
-            urls.push(u.trim_end_matches('/').to_owned());
+            let u = u.trim_end_matches('/').to_owned();
+            // The env fallback obeys the same allow-list as `engine_url`: under
+            // the default config only loopback is allowed (docs/agent-cli.md).
+            if check_allowed(config, &u).is_ok() {
+                urls.push(u);
+            }
         }
     }
     for e in &config.engine_catalog {
@@ -111,6 +116,10 @@ fn modality_gate(
         Some(i) if !i.modalities.is_empty() && !i.modalities.iter().any(|x| x.eq_ignore_ascii_case(m)) => {
             Some(format!("modality {m} not supported (engine reports {})", i.modalities.join(", ")))
         }
+        Some(i) if i.modalities.is_empty() => {
+            reasons.push(format!("modality {m} not reported by the engine; not checked"));
+            None
+        }
         Some(_) => {
             reasons.push(format!("modality {m} supported"));
             None
@@ -133,8 +142,9 @@ fn licence_gate(
 ) -> Option<String> {
     let research = cat.research_only || live.is_some_and(|i| i.research_only);
     let licence = cat.licence.clone().or_else(|| live.map(|i| i.license.clone())).unwrap_or_default();
+    let licence = if licence.is_empty() { "licence not stated".to_owned() } else { licence };
     if !research {
-        reasons.push(format!("licence: {}", if licence.is_empty() { "not stated" } else { &licence }));
+        reasons.push(format!("licence: {licence}"));
         return None;
     }
     if !config.allow_research_only {
@@ -172,7 +182,7 @@ fn vram_gate(
 
 /// The ranking criteria of a survivor: determinism (+4), interactive
 /// prompt-kind fit (+2), on top of the task match (+8). Measured seconds are
-/// a sort key, not a score. Returns the score and the determinism used.
+/// a sort key, not a score. Returns the score.
 fn score_criteria(cat: &CatalogEntry, live: Option<&ferrum_domain::EngineInfo>, reasons: &mut Vec<String>) -> u32 {
     let mut score = 8; // the task match every survivor passed
     let det = cat.deterministic && live.is_none_or(|i| i.capabilities.deterministic);
@@ -352,6 +362,7 @@ pub fn select(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
     let mut data = ranking_json(&r, &choice);
     data["engine"] = json!(top.engine);
     data["name"] = json!(top.name);
+    data["reachable"] = json!(top.reachable);
     data["score"] = json!(top.score);
     data["reasons"] = json!(top.reasons);
     data["selected"] = json!(true);
@@ -362,10 +373,16 @@ pub fn select(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
     for w in &r.warnings {
         out = out.warn(w.clone());
     }
+    let shown = top.name.as_deref().unwrap_or(&top.engine);
+    if !top.reachable {
+        out = out.warn(format!(
+            "{shown} is not reachable; the choice rests on the catalog only — start the bridge before segmenting"
+        ));
+    }
     if top.research_only {
-        let licence = top.entry.licence.clone().unwrap_or_default();
-        out =
-            out.warn(format!("{} is for research use only ({})", top.name.as_deref().unwrap_or(&top.engine), licence));
+        let licence =
+            top.entry.licence.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "licence not stated".into());
+        out = out.warn(format!("{shown} is for research use only ({licence})"));
     }
     Ok(out)
 }

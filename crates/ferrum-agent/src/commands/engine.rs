@@ -50,7 +50,7 @@ pub fn engine_url(config: &AgentConfig, p: &Params) -> Result<String, AgentError
 }
 
 /// Refuses engines the operator does not allow.
-pub fn check_allowed(config: &AgentConfig, url: &str) -> Result<(), AgentError> {
+pub(crate) fn check_allowed(config: &AgentConfig, url: &str) -> Result<(), AgentError> {
     let allowed = if config.engines.is_empty() {
         config.is_default && is_loopback(url)
     } else {

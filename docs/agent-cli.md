@@ -496,11 +496,12 @@ task tags.
   `reasons` string; `score` is the criteria sum. **No LLM or inference** runs
   in Rust, and "better by accuracy" is never claimed without field
   measurements (an accuracy rank would be a separate measured catalog).
-- `engine select` returns the chosen `engine`, `score` and `reasons` as a
-  **proposal**. The caller passes that URL as the `engine` parameter of
-  `segment interactive` / `segment auto`; an explicit `engine` parameter
-  always overrides the choice. (A persisted per-session default is a
-  follow-up; today the choice is returned, not stored.)
+- `engine select` returns the chosen `engine`, `score`, `reasons` and
+  `reachable` as a **proposal**. The caller passes that URL as the `engine`
+  parameter of `segment interactive` / `segment auto`; an explicit `engine`
+  parameter always overrides the choice. An unreachable choice (catalog-only)
+  warns to start the bridge before segmenting. (A persisted per-session
+  default is a follow-up; today the choice is returned, not stored.)
 - Candidates are the allow-listed engines that are reachable **or** listed in
   the catalog; an engine that is neither is skipped with a note. An empty
   ranking is reported with the reasons, never a crash.
