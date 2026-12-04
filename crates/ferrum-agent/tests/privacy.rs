@@ -336,3 +336,46 @@ fn pacs_outputs_contain_no_identifiers() {
     }
     assert!(found.is_empty(), "identifiers leaked through PACS commands: {found:#?}");
 }
+
+#[test]
+fn engine_choice_outputs_contain_no_identifiers() {
+    // covers 35.1-c, 35.2-c: the catalog and the ranking carry no identifiers
+    use ferrum_agent::catalog::CatalogEntry;
+    use ferrum_engines::{EngineServer, MockEngine};
+    use std::sync::Arc;
+    let server = EngineServer::start(Arc::new(MockEngine::default()), "127.0.0.1:0", None).unwrap();
+    let url = server.url();
+    let entry = CatalogEntry {
+        url: url.clone(),
+        task_tags: vec!["lung_nodules".into()],
+        labels_or_model: Some("mock region growing".into()),
+        licence: Some("MIT".into()),
+        research_only: false,
+        deterministic: true,
+        measured_peak_mib: Some(100),
+        measured_seconds: Some(1.0),
+        prompt_kinds: vec![],
+        source: "measured".into(),
+    };
+    let agent = Agent::new(AgentConfig {
+        engines: vec![url.clone()],
+        engine_catalog: vec![entry],
+        is_default: false,
+        ..AgentConfig::default()
+    });
+    let calls = [
+        ("engine list", json!({})),
+        ("engine info", json!({ "engine": url })),
+        ("engine recommend", json!({ "task": "lung_nodules" })),
+        ("engine select", json!({ "task": "lung_nodules" })),
+    ];
+    let mut found = Vec::new();
+    for (c, p) in calls {
+        let e = agent.run(c, &p);
+        assert_eq!(e["ok"], true, "{c}: {e:#}");
+        let mut clean = e.clone();
+        clean["provenance"]["params"] = Value::Null;
+        scan_text(&format!("envelope of {c}"), &clean.to_string(), &mut found);
+    }
+    assert!(found.is_empty(), "identifiers leaked through engine choice: {found:#?}");
+}

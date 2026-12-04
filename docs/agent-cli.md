@@ -90,9 +90,11 @@ workspace paths are placed under the operator's `data.workspace_root`.
 | `segment components -w W L [--min-ml ML] [--split]` | 26-connected components, largest first, with centroid, box and ml; `--split` makes a segment of each further component of at least `--min-ml` |
 | `segment compare -w W A B [--b-workspace W2]` | Dice, Jaccard, volumes and difference, HD95 and Hausdorff distance in mm, centroid distance; B may be in another workspace of the same series |
 | `segment edit -w W L --op keep_largest\|fill_holes\|restrict_to_box\|remove_small [--box A B] [--min-ml ML]` | Deterministic clean-up of a segment the agent created or asked an engine for |
-| `engine list` | Every allowed engine: reachable, name, version, modes, `deterministic`, `research_only`, GPU group, `unload`, `resident_mib` (reported by the engine, advisory) and `expected_peak_mib` |
+| `engine list` | Every allowed engine: reachable, name, version, modes, `deterministic`, `research_only`, GPU group, `unload`, `resident_mib` (reported by the engine, advisory) and `expected_peak_mib`; with an operator catalog entry, also `task_tags` and a `catalog` block. Without a catalog the envelope warns "no engine catalog" |
 | `engine unload [--engine URL \| --group G]` | Asks idle engines to unload their model and free all their GPU memory (Stage 23): per engine `unloaded`, `busy` (sessions or jobs open; nothing is stopped, `retry_after_s`), `unsupported` or `unreachable`. Not a decision on results; the next session reloads the model |
-| `engine info [--engine URL]` | Capabilities, labels, `deterministic`, `research_only` and licence of a `ferrum-engine/1` engine |
+| `engine info [--engine URL]` | Capabilities, labels, `deterministic`, `research_only` and licence of a `ferrum-engine/1` engine; with an operator catalog entry, also its `task_tags` and a `catalog` block (measured figures). Without a catalog the envelope warns "no engine catalog" |
+| `engine recommend TASK [--modality M] [--gpu-budget-mib N] [--allow-research-only] [--prefer URL\|NAME]` | Ranks the allowed engines for a task, deterministically, with a reason per criterion (Stage 35, [below](#engine-catalog-and-choice)). Needs the operator catalog; an unknown task is `bad_request` listing the known tags. Returns `ranked` (`engine`, `score`, `reasons`) and `excluded` (with reasons); no match is an empty list, never a crash |
+| `engine select TASK [--modality M] [--gpu-budget-mib N] [--allow-research-only] [--prefer URL\|NAME]` | Runs `engine recommend` and picks the top (or `prefer`), returning the chosen `engine`, `score` and `reasons`. The choice is a proposal: pass it as `--engine` to `segment interactive`/`segment auto`; an explicit `--engine` still overrides it. No match is `not_found` |
 | `segment interactive -w W [--engine URL] [--name N] [--agent ID] [--segment L [--append \| --undo]] [--from-segment L] [--roi A B \| --whole-volume] [--min-ml ML] [--max-ml ML] [--modality M] PROMPT…` | Prompts an interactive engine ([below](#segmentation-engines)): `+POINT` / `-POINT`, `±box:POINT:POINT`, `±lasso:P1;P2;P3`, `±scribble:P1;P2`. A new object becomes a segment proposed by the engine; `--segment` refines one made earlier |
 | `segment auto -w W [--engine URL] [--label NAME]… [--name-prefix P] [--modality M] [--agent ID]` | Runs an automatic engine (e.g. TotalSegmentator); every structure found becomes a segment proposed by the engine, with checks; existing segments keep their voxels |
 | `review list -w W` | Proposed annotations and segments |
@@ -313,6 +315,19 @@ gpu_groups = { gpu0 = ["http://127.0.0.1:8765", "http://127.0.0.1:8766"] }  # en
 gpu_capacity_mib = { gpu0 = 11264 }   # optional: leases of the group must fit (a model server can stay)
 gpu_peaks_mib = { "http://127.0.0.1:8765" = 6000 }   # optional: GPU memory of one call (whole engine process)
 gpu_lock_dir = "/run/user/1000/ferrum/gpu"   # optional; default per user (docs/gpu-sharing.md)
+# optional capability catalog (ferrum-engine-catalog/1, Stage 35): which engine
+# covers which task, with licence, determinism and measured GPU/time figures.
+# A TOML array of tables, or a JSON string holding the same array.
+engine_catalog = [
+  { url = "http://127.0.0.1:8765", task_tags = ["lung_nodules", "organs"],
+    labels_or_model = "TotalSegmentator", licence = "MIT", research_only = false,
+    deterministic = true, measured_peak_mib = 6000, measured_seconds = 42.0,
+    prompt_kinds = [], source = "measured" },
+  { url = "http://127.0.0.1:8766", task_tags = ["lesion_interactive"],
+    labels_or_model = "nnInteractive", licence = "CC BY-NC-SA 4.0", research_only = true,
+    deterministic = false, prompt_kinds = ["point", "box", "scribble", "lasso"],
+    source = "passport" },
+]
 
 [limits]
 max_render_px = 1024
@@ -449,6 +464,47 @@ Label bridges. The scenarios they serve, step by step, are in
 - With `limits.allow_research_only = false`, engines that report
   `research_only` are `forbidden` for segmentation (`engine info` still
   works).
+
+**Engine catalog and choice (Stage 35).** `engine recommend` and `engine
+select` make the choice of engine a deterministic, explainable command
+instead of "the first allow-listed one". They read an **operator-side**
+capability catalog, `network.engine_catalog` (`ferrum-engine-catalog/1`); the
+`ferrum-engine/1` wire protocol is **unchanged** — no engine is asked for its
+task tags.
+
+- Each entry: `{ url, task_tags[], labels_or_model?, licence?, research_only,
+  deterministic, measured_peak_mib?, measured_seconds?, prompt_kinds[],
+  source: "measured"|"passport" }`. The catalog is schema-validated at load;
+  an unknown task tag is allowed there, but `engine recommend` with a task no
+  entry covers is `bad_request` listing the known tags. `source` marks whether
+  the figures are a field measurement (`measured`) or the engine's own
+  declaration (`passport`); measured VRAM is preferred over the passport.
+- The catalog is **optional**. Without it `engine list`/`engine info` behave
+  as before plus a "no engine catalog" warning, and `engine recommend` cannot
+  rank tasks. With it, `engine list`/`engine info` carry each engine's
+  `task_tags` and a `catalog` block.
+- **Gates** (an engine that fails one is `excluded`, with its reason): it
+  covers the task (`task_tags`); it supports the modality when a reachable
+  engine reports one; its measured peak fits `gpu_budget_mib` (when both are
+  known); and it is not research-only unless `allow_research_only` is passed
+  **and** the operator's `limits.allow_research_only` is true. The licence is
+  a gate, not a rank.
+- **Ranking** of the survivors, deterministic and explainable: determinism
+  first, then interactive prompt-kind fit (supports `point` and `box`), then
+  `measured_seconds` ascending, tie-break by URL ascending. `prefer` places a
+  matching engine first. Every criterion contributes a human-readable
+  `reasons` string; `score` is the criteria sum. **No LLM or inference** runs
+  in Rust, and "better by accuracy" is never claimed without field
+  measurements (an accuracy rank would be a separate measured catalog).
+- `engine select` returns the chosen `engine`, `score`, `reasons` and
+  `reachable` as a **proposal**. The caller passes that URL as the `engine`
+  parameter of `segment interactive` / `segment auto`; an explicit `engine`
+  parameter always overrides the choice. An unreachable choice (catalog-only)
+  warns to start the bridge before segmenting. (A persisted per-session
+  default is a follow-up; today the choice is returned, not stored.)
+- Candidates are the allow-listed engines that are reachable **or** listed in
+  the catalog; an engine that is neither is skipped with a note. An empty
+  ranking is reported with the reasons, never a crash.
 
 **One GPU, several engines:**
 - `network.gpu_groups` names engines that share a GPU. FERRUM runs one

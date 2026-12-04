@@ -50,7 +50,7 @@ pub fn engine_url(config: &AgentConfig, p: &Params) -> Result<String, AgentError
 }
 
 /// Refuses engines the operator does not allow.
-fn check_allowed(config: &AgentConfig, url: &str) -> Result<(), AgentError> {
+pub(crate) fn check_allowed(config: &AgentConfig, url: &str) -> Result<(), AgentError> {
     let allowed = if config.engines.is_empty() {
         config.is_default && is_loopback(url)
     } else {
@@ -89,8 +89,20 @@ pub fn engine_error(e: EngineError) -> AgentError {
     }
 }
 
-/// Engine description as JSON.
+/// Engine description as JSON, enriched with the operator catalog's task
+/// tags and measured figures when an entry exists (Stage 35). Without a
+/// catalog entry the JSON is exactly what it was before.
 pub fn info_json(config: &AgentConfig, url: &str, i: &EngineInfo) -> Value {
+    let mut v = engine_info_json(config, url, i);
+    if let Some(e) = config.catalog_entry(url) {
+        v["task_tags"] = json!(e.task_tags);
+        v["catalog"] = crate::catalog::entry_json(e);
+    }
+    v
+}
+
+/// The engine's own description (`ferrum-engine/1`), without catalog fields.
+fn engine_info_json(config: &AgentConfig, url: &str, i: &EngineInfo) -> Value {
     json!({
         "engine": url,
         "name": i.name,
@@ -123,6 +135,19 @@ pub fn research_warning(out: Output, i: &EngineInfo) -> Output {
     }
 }
 
+/// Adds the "no catalog" warning when the operator configured no engine
+/// capability catalog (Stage 35): task tags and measured figures are then
+/// unavailable, and `engine recommend` cannot rank tasks.
+pub fn no_catalog_warning(out: Output, config: &AgentConfig) -> Output {
+    if config.engine_catalog.is_empty() {
+        out.warn(
+            "no engine catalog configured (network.engine_catalog); task tags and measured figures are unavailable",
+        )
+    } else {
+        out
+    }
+}
+
 /// Refuses research-only engines when the operator does not allow them.
 pub fn research_allowed(config: &AgentConfig, i: &EngineInfo) -> Result<(), AgentError> {
     if i.research_only && !config.allow_research_only {
@@ -136,7 +161,8 @@ pub fn research_allowed(config: &AgentConfig, i: &EngineInfo) -> Result<(), Agen
 pub fn info(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
     let url = engine_url(ctx.config, p)?;
     let i = engine(&url).info().map_err(engine_error)?;
-    Ok(research_warning(Output::new(info_json(ctx.config, &url, &i)), &i))
+    let out = research_warning(Output::new(info_json(ctx.config, &url, &i)), &i);
+    Ok(no_catalog_warning(out, ctx.config))
 }
 
 /// `engine list`: every engine the agent may use, whether it answers, and
@@ -157,7 +183,12 @@ pub fn list(ctx: &mut Ctx, _p: &Params) -> Result<Output, AgentError> {
                 v
             }
             Err(e) => {
-                json!({ "engine": url, "reachable": false, "error": e.to_string(), "gpu_group": config.gpu_group(url) })
+                let mut v = json!({ "engine": url, "reachable": false, "error": e.to_string(), "gpu_group": config.gpu_group(url) });
+                if let Some(entry) = config.catalog_entry(url) {
+                    v["task_tags"] = json!(entry.task_tags);
+                    v["catalog"] = crate::catalog::entry_json(entry);
+                }
+                v
             }
         })
         .collect();
@@ -165,7 +196,7 @@ pub fn list(ctx: &mut Ctx, _p: &Params) -> Result<Output, AgentError> {
     if engines.is_empty() {
         out = out.warn("no engine is configured (network.engines or FERRUM_ENGINE_URL)");
     }
-    Ok(out)
+    Ok(no_catalog_warning(out, config))
 }
 
 /// `engine unload`: asks idle engines to unload their model and free their

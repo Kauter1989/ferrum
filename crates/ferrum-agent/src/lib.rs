@@ -20,6 +20,7 @@
 //! and as an MCP server over stdio ([`mcp`]).
 
 pub mod agent;
+pub mod catalog;
 pub mod commands;
 pub mod config;
 pub mod decisions;

@@ -62,15 +62,25 @@ underscores) and a `ferrum-cli` sub-command. The parameters are listed in
 ## Segmentation engines
 | Command | Key parameters | Returns |
 |---|---|---|
-| `engine list` | — | every allowed engine: reachable, name, modes, `research_only`, `gpu_group`, `unload`, `resident_mib` (reported by the engine), `expected_peak_mib` |
+| `engine list` | — | every allowed engine: reachable, name, modes, `research_only`, `gpu_group`, `unload`, `resident_mib` (reported by the engine), `expected_peak_mib`; with an operator catalog entry also `task_tags` and a `catalog` block. Without a catalog: a "no engine catalog" warning |
 | `engine unload` | `engine` or `group` | asks idle engines to free their GPU memory: per engine `unloaded`, `busy` (open sessions; nothing is stopped), `unsupported`, `unreachable`. Use it when a heavier engine or another program needs the card; the next call reloads the model |
-| `engine info` | `engine?` | capabilities (prompts, labels), `deterministic`, `research_only`, licence |
+| `engine info` | `engine?` | capabilities (prompts, labels), `deterministic`, `research_only`, licence; with a catalog entry also `task_tags` and a `catalog` block. Without a catalog: a "no engine catalog" warning |
+| `engine recommend` | `task`, `modality?`, `gpu_budget_mib?`, `allow_research_only?`, `prefer?` | ranked engines for a task (`engine`, `score`, `reasons[]`) plus `excluded` (with reasons), from the operator catalog (`network.engine_catalog`). Deterministic: capability/modality/VRAM/licence gates, then determinism → prompt-kind fit → measured time → URL. Unknown task → `bad_request` listing known tags; no match → empty list. No LLM/inference |
+| `engine select` | `task`, `modality?`, `gpu_budget_mib?`, `allow_research_only?`, `prefer?` | recommend + pick the top (or `prefer`): the chosen `engine`, `score`, `reasons`. Pass it as `engine` to `segment interactive`/`segment auto`; an explicit `engine` overrides it. No match → `not_found` |
 | `segment interactive` | `prompts` (`point`, `box`, `scribble`/`lasso` with `points` on one slice), `name?`, `segment?` + `append?`/`undo?`, `from_segment?`, `roi?`/`whole_volume?`, `min_ml?`/`max_ml?`, `modality?`, `agent?`, `engine?` | the segment (new or refined), `revision`, `roi`, `checks` |
 | `segment auto` | `labels?`, `name_prefix?`, `modality?`, `agent?`, `engine?` | one segment per structure found, each with `checks` |
 
 Engines are separate programs (e.g. nnInteractive, TotalSegmentator, MONAI
 Label bridges). The operator decides which ones you may use. Say "research
 use only" when the engine is marked so. Workflows: `segmentation.md`.
+
+To choose an engine for a task, use `engine recommend` (or `engine select` to
+pick one) rather than assuming the first engine. They read the operator's
+capability catalog (`network.engine_catalog`); without it the choice cannot be
+ranked. Show the `reasons`, and when only a research-only engine fits, ask the
+user before passing `allow_research_only`. Pass the chosen URL as `engine` to
+the segment command; an explicit `engine` always wins. Never claim an engine
+is "more accurate" without field measurements.
 
 ## Review and hand-off
 | Command | Key parameters | Returns |
@@ -104,6 +114,8 @@ ferrum-cli probe -w ct1 r-0002:412,318
 ferrum-cli measure distance -w ct1 r-0002:400,310 r-0002:431,322
 ferrum-cli segment threshold -w ct1 --seed r-0002:412,318 --min -100 --max 200 --max-ml 50 --name "Nodule"
 ferrum-cli engine info
+ferrum-cli engine recommend lung_nodules --modality CT --gpu-budget-mib 8000
+ferrum-cli engine select lung_nodules --modality CT --gpu-budget-mib 8000
 ferrum-cli segment interactive -w ct1 --name "Nodule" --agent run-1 +r-0002:412,318
 ferrum-cli segment interactive -w ct1 --segment 3 --append -r-0002:430,340
 ferrum-cli segment interactive -w ct1 --segment 3 --undo

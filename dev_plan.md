@@ -1413,7 +1413,7 @@ bridges already connected (nnInteractive, TotalSegmentator incl.
 | # | User story | Acceptance criteria (proposed; confirmed at G1) |
 |---|---|---|
 | 35.1 | As an **operator**, I want a capability catalog so the system knows which engine covers "lung nodules". | [35.1-a] An operator-side catalog `ferrum-engine-catalog/1` (JSON in the operator config): per engine {url, task_tags[], labels/model, licence, research_only, deterministic, measured_peak_mib, measured_seconds, prompt_kinds, source: measured\|passport}. **The `ferrum-engine/1` protocol is unchanged.** [35.1-b] `engine list`/`engine info` carry task_tags from the catalog; without a catalog the behaviour is today's plus a "no catalog" warning. [35.1-c] The catalog is schema-validated; an unknown task is `bad_request` listing the known ones; the identifier scan passes. |
-| 35.2 | As an **agent**, I want to pick the best engine for a task with reasons. | [35.2-a] `engine recommend` (task, modality?, gpu_budget_mib?, allow_research_only?, prefer?) → a ranked list {engine, score, reasons[]}; deterministic order: capability match → licence gate → VRAM fit (measured peak ≤ budget) → determinism → prompt kinds → measured time; tie-break by name. [35.2-b] `engine select` = recommend + the session default; an explicit `engine` override still wins; reasons enter the envelope and the narration (36.4). [35.2-c] JSON Schema in `schema.rs`, `commands.json`/`commands.md` regenerated, `docs/agent-cli.md` updated; CLI = MCP; contract tests on mock engines (research-only, no automatic, VRAM too big, deterministic=false). [35.2-d] No LLM/inference in Rust; "better by accuracy" is never claimed without field measurements (L13); an accuracy rank is a separate measured catalog, marked as such. |
+| 35.2 | As an **agent**, I want to pick the best engine for a task with reasons. | [35.2-a] `engine recommend` (task, modality?, gpu_budget_mib?, allow_research_only?, prefer?) → a ranked list {engine, score, reasons[]}; deterministic order: capability match → licence gate → VRAM fit (measured peak ≤ budget) → determinism → prompt kinds → measured time; tie-break by engine URL (a total order; names collide or are absent when unreachable). [35.2-b] `engine select` = recommend + pick, returning the choice as a **proposal** the caller passes as `engine` (an explicit `engine` override still wins); reasons enter the envelope and the narration (36.4). A persisted per-session default engine is a follow-up (no session storage yet). [35.2-c] JSON Schema in `schema.rs`, `commands.json`/`commands.md` regenerated, `docs/agent-cli.md` updated; CLI = MCP; contract tests on mock engines (research-only, no automatic, VRAM too big, deterministic=false). [35.2-d] No LLM/inference in Rust; "better by accuracy" is never claimed without field measurements (L13); an accuracy rank is a separate measured catalog, marked as such. |
 | 35.3 | As a **skill developer**, I want the choice procedure and an eval. | [35.3-a] The S0 prose table becomes a procedure: recommend → show reasons → ask the user when only a research-only engine fits (as today). [35.3-b] An eval "engine choice": ≥3 tasks with a known correct pick on mock engines; the grader checks the command and the reasons. |
 
 **Dependencies:** 17.2 (`engine list`), 17.6 (`scripts/benchmark_engines.py`),
@@ -1425,6 +1425,12 @@ field data; auto-starting bridges (operator configuration, not a command).
 **Clarifications (proposed at G1):** catalog operator-side, no protocol
 change; ranking deterministic and explainable; licence is a gate, not a
 rank; measured VRAM preferred over passport.
+**assumed (Stage 35 implementation; review SHOULD-5/6):** [35.2-a] the
+tie-break is by engine URL, not name — a total order, since names collide or
+are absent when an engine is unreachable. [35.2-b] `engine select` returns the
+choice as a proposal the caller passes as `engine` (an explicit `engine`
+overrides it); a persisted per-session default is a follow-up (no session
+storage yet).
 
 ## Stage 36 — Live demo session: sync, progress, narration, smoothness 📋 (stage, gated)
 
