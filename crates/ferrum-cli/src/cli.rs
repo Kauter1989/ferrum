@@ -346,6 +346,41 @@ pub enum EngineCmd {
         #[arg(long)]
         group: Option<String>,
     },
+    /// Rank the allowed engines for a task, with a reason per criterion (needs the operator catalog).
+    Recommend(EngineChoice),
+    /// Recommend and pick the best engine for a task; pass the choice as --engine to segment commands.
+    Select(EngineChoice),
+}
+
+/// Task and constraints of `engine recommend` / `engine select` (Stage 35).
+#[derive(Debug, Args)]
+pub struct EngineChoice {
+    /// Task tag to cover, e.g. lung_nodules (see the catalog / engine list).
+    task: String,
+    /// Modality the engine must support, e.g. CT.
+    #[arg(long)]
+    modality: Option<String>,
+    /// GPU memory budget of one call in MiB.
+    #[arg(long)]
+    gpu_budget_mib: Option<u64>,
+    /// Include research-only engines (the operator must also allow them).
+    #[arg(long)]
+    allow_research_only: bool,
+    /// Engine URL or name to prefer when it passes the gates.
+    #[arg(long)]
+    prefer: Option<String>,
+}
+
+impl EngineChoice {
+    fn fields(&self) -> Vec<(&'static str, Option<Value>)> {
+        vec![
+            ("task", Some(json!(self.task))),
+            ("modality", some(self.modality.clone())),
+            ("gpu_budget_mib", self.gpu_budget_mib.map(|b| json!(b))),
+            ("allow_research_only", flag(self.allow_research_only)),
+            ("prefer", some(self.prefer.clone())),
+        ]
+    }
 }
 
 /// `eval …`.
@@ -884,6 +919,8 @@ impl Command {
             Command::Engine(EngineCmd::Unload { engine, group }) => {
                 call("engine unload", vec![("engine", some(engine.clone())), ("group", some(group.clone()))])
             }
+            Command::Engine(EngineCmd::Recommend(c)) => call("engine recommend", c.fields()),
+            Command::Engine(EngineCmd::Select(c)) => call("engine select", c.fields()),
             Command::Probe { ws: w, point } => call("probe", vec![ws(w), ("point", Some(parse_point(point)?))]),
             Command::Stats { ws: w, bx, sphere, radius_mm, segment, annotation } => {
                 let bx = bx.as_ref().map(|b| -> Result<Value, String> {
@@ -1417,6 +1454,44 @@ mod tests {
         // a malformed corner point is refused
         let bad = Cli::try_parse_from([base.as_slice(), &["--mask", "v:5,3", "v:16,8,0"]].concat()).unwrap();
         assert!(bad.command.to_call().is_err());
+    }
+
+    #[test]
+    // covers 35.2-c — CLI = MCP: recommend/select flags become the same JSON params
+    fn engine_choice_flags_become_parameters() {
+        let call = |args: &[&str]| Cli::try_parse_from(args).unwrap().command.to_call().unwrap();
+        let (name, p) = call(&[
+            "ferrum-cli",
+            "engine",
+            "recommend",
+            "lung_nodules",
+            "--modality",
+            "CT",
+            "--gpu-budget-mib",
+            "8000",
+            "--allow-research-only",
+            "--prefer",
+            "http://127.0.0.1:8765",
+        ]);
+        assert_eq!(name, "engine recommend");
+        assert_eq!(
+            (p["task"].as_str(), p["modality"].as_str(), p["gpu_budget_mib"].as_u64()),
+            (Some("lung_nodules"), Some("CT"), Some(8000))
+        );
+        assert_eq!(p["allow_research_only"], json!(true));
+        assert_eq!(p["prefer"], "http://127.0.0.1:8765");
+        let (name, plain) = call(&["ferrum-cli", "engine", "select", "organs"]);
+        assert_eq!(name, "engine select");
+        assert_eq!(plain["task"], "organs");
+        assert!(
+            plain.get("modality").is_none()
+                && plain.get("gpu_budget_mib").is_none()
+                && plain.get("allow_research_only").is_none()
+                && plain.get("prefer").is_none(),
+            "nothing is sent unasked"
+        );
+        assert!(Cli::try_parse_from(["ferrum-cli", "engine", "recommend"]).is_err(), "the task is required");
+        assert!(Cli::try_parse_from(["ferrum-cli", "engine", "select"]).is_err(), "the task is required");
     }
 
     #[test]

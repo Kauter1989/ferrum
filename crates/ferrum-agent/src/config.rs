@@ -22,6 +22,13 @@
 //! gpu_groups = { card = ["http://127.0.0.1:8765"] }   # engines sharing a GPU
 //! gpu_capacity_mib = { card = 11264 }   # leases of a group must fit
 //! gpu_peaks_mib = { "http://127.0.0.1:8765" = 6000 }  # GPU memory of one call
+//! # optional capability catalog (ferrum-engine-catalog/1, Stage 35): which
+//! # engine covers which task, with licence, determinism and measured figures
+//! engine_catalog = [
+//!   { url = "http://127.0.0.1:8765", task_tags = ["lung_nodules"],
+//!     research_only = false, deterministic = true, prompt_kinds = [],
+//!     measured_peak_mib = 6000, measured_seconds = 42.0, source = "measured" },
+//! ]
 //!
 //! [limits]
 //! max_render_px = 1024
@@ -38,6 +45,7 @@ use std::path::{Path, PathBuf};
 
 use ferrum_engines::gpu::GpuSettings;
 
+use crate::catalog::{self, CatalogEntry};
 use crate::envelope::{AgentError, ErrorCode};
 
 /// Parsed operator configuration.
@@ -89,6 +97,11 @@ pub struct AgentConfig {
     pub roi_margin_mm: f64,
     /// Engines whose licence restricts them to research use may be used.
     pub allow_research_only: bool,
+    /// Operator-side capability catalog (`ferrum-engine-catalog/1`, Stage 35):
+    /// which engine covers which task, with licence, determinism and measured
+    /// GPU/time figures. Empty when the operator configured none; the
+    /// `ferrum-engine/1` wire protocol is unchanged.
+    pub engine_catalog: Vec<CatalogEntry>,
     /// `true` when no configuration file was given.
     pub is_default: bool,
 }
@@ -113,6 +126,7 @@ impl Default for AgentConfig {
             max_prompts_per_object: 8,
             roi_margin_mm: 48.0,
             allow_research_only: true,
+            engine_catalog: Vec::new(),
             is_default: true,
         }
     }
@@ -176,6 +190,7 @@ impl AgentConfig {
                     .ok_or_else(|| invalid(format!("{what} must be a URL")))?;
                 self.ocr_bridge = Some(url.trim().trim_end_matches('/').to_owned());
             }
+            ("network", "engine_catalog") => self.engine_catalog = catalog::parse(v)?,
             ("network", k) if self.gpu.set(k, v).map_err(invalid)? => {}
             ("limits", "max_prompts_per_object") => self.max_prompts_per_object = positive()?.unsigned_abs(),
             ("limits", "roi_margin_mm") => {
@@ -196,6 +211,13 @@ impl AgentConfig {
     /// The GPU group of an engine URL, if the operator put it in one.
     pub fn gpu_group(&self, url: &str) -> Option<&str> {
         self.gpu.group(url)
+    }
+
+    /// The catalog entry of an engine URL, if the operator declared one
+    /// (trailing slashes are trimmed on both sides).
+    pub fn catalog_entry(&self, url: &str) -> Option<&CatalogEntry> {
+        let url = url.trim_end_matches('/');
+        self.engine_catalog.iter().find(|e| e.url == url)
     }
 
     /// Reads a configuration file.
@@ -406,6 +428,36 @@ mod tests {
         assert_eq!((c.gpu.capacity("card"), c.gpu.operator_peak("http://127.0.0.1:8765")), (Some(11264), Some(6000)));
         assert_eq!((c.max_prompts_per_object, c.roi_margin_mm, c.allow_research_only), (4, 20.0, false));
         assert!(AgentConfig::default().is_default);
+    }
+
+    #[test]
+    fn parses_the_engine_catalog() {
+        // covers 35.1-a, 35.1-c: the catalog is a schema-validated [network] section
+        let c = AgentConfig::parse(
+            r#"
+            [network]
+            engines = ["http://127.0.0.1:8765"]
+            engine_catalog = [
+              { url = "http://127.0.0.1:8765/", task_tags = ["lung_nodules"],
+                research_only = false, deterministic = true, prompt_kinds = [],
+                measured_peak_mib = 6000, measured_seconds = 42.0, source = "measured" },
+            ]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(c.engine_catalog.len(), 1);
+        let e = c.catalog_entry("http://127.0.0.1:8765").unwrap();
+        assert_eq!(e.task_tags, ["lung_nodules"]);
+        assert_eq!(e.measured_peak_mib, Some(6000));
+        assert!(c.catalog_entry("http://127.0.0.1:9").is_none());
+        // a mistyped catalog is refused at load
+        for bad in [
+            "[network]\nengine_catalog = [{ url = \"http://x\", task_tags = [] }]",
+            "[network]\nengine_catalog = [{ url = \"http://x\", task_tags = [], research_only = false, deterministic = true, prompt_kinds = [], source = \"guess\" }]",
+            "[network]\nengine_catalog = \"not json\"",
+        ] {
+            assert_eq!(AgentConfig::parse(bad).unwrap_err().code, ErrorCode::BadRequest, "{bad}");
+        }
     }
 
     #[test]

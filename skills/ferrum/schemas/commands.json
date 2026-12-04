@@ -2089,6 +2089,72 @@
       "additionalProperties": false
     }
   },
+  "engine recommend": {
+    "description": "Ranks the allowed engines for a task, deterministically and with a reason per criterion (Stage 35). Needs the operator's capability catalog (network.engine_catalog): an unknown task is bad_request listing the known tags. Gates: the engine must cover the task (task_tags), support the modality when known, and fit the GPU budget (measured peak <= gpu_budget_mib); research-only engines are excluded unless allow_research_only (the operator must also allow them). Survivors are ranked by determinism, then interactive prompt-kind fit, then measured seconds ascending, tie-break by URL; prefer places a matching engine first. No LLM or inference: a pure function of the catalog and the engines' answers. The result lists ranked engines (engine, score, reasons) and excluded ones with their reasons; an empty ranked list is reported, never a crash.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "type": "string",
+          "description": "task tag to cover, e.g. lung_nodules (see the catalog / engine list)"
+        },
+        "modality": {
+          "type": "string",
+          "description": "modality the engine must support, e.g. CT (checked against a reachable engine's info)"
+        },
+        "gpu_budget_mib": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "GPU memory budget of one call in MiB; an engine whose measured peak exceeds it is excluded"
+        },
+        "allow_research_only": {
+          "type": "boolean",
+          "description": "include research-only engines (default false; the operator's limits.allow_research_only must also be true)"
+        },
+        "prefer": {
+          "type": "string",
+          "description": "engine URL or name to place first when it passes the gates"
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "engine select": {
+    "description": "Runs engine recommend and picks the best engine for a task (the top of the ranking, or prefer when it matches), returning the choice and its reasons (Stage 35). The choice is a proposal: pass the returned engine URL as the engine parameter of segment interactive / segment auto; an explicit engine parameter always overrides it. No engine matches gives not_found with the reasons in engine recommend. Same inputs and gates as engine recommend; no LLM or inference.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "type": "string",
+          "description": "task tag to cover, e.g. lung_nodules (see the catalog / engine list)"
+        },
+        "modality": {
+          "type": "string",
+          "description": "modality the engine must support, e.g. CT"
+        },
+        "gpu_budget_mib": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "GPU memory budget of one call in MiB"
+        },
+        "allow_research_only": {
+          "type": "boolean",
+          "description": "include research-only engines (default false; the operator must also allow them)"
+        },
+        "prefer": {
+          "type": "string",
+          "description": "engine URL or name to pick when it passes the gates"
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "additionalProperties": false
+    }
+  },
   "segment interactive": {
     "description": "Prompts an interactive engine (points, boxes, scribbles, lassos). A new object becomes a segment proposed by the engine; segment refines an object made earlier (append adds to its stored prompts, undo drops the last); from_segment redoes a segment you made, seeded with lassos from its mask. Only a region around the prompts is uploaded. The result carries quality checks.",
     "parameters": {

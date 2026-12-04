@@ -196,6 +196,33 @@ fn stats() -> (&'static str, Value) {
     )
 }
 
+/// JSON Schema of the operator-side engine capability catalog
+/// (`ferrum-engine-catalog/1`, Stage 35): the `network.engine_catalog` value.
+/// Task tags are free strings (an unknown tag is not an error at load);
+/// `source` is `measured` (a field benchmark) or `passport` (the engine's own
+/// declaration). The `ferrum-engine/1` wire protocol is unchanged.
+pub fn engine_catalog_schema() -> Value {
+    json!({
+        "type": "array",
+        "description": "ferrum-engine-catalog/1: per-engine capability records the operator declares",
+        "items": obj(
+            json!({
+                "url": text("engine base URL (ferrum-engine/1); trailing slashes are trimmed"),
+                "task_tags": { "type": "array", "items": { "type": "string" }, "description": "tasks this engine covers, e.g. lung_nodules, organs, lesion_interactive" },
+                "labels_or_model": text("model or label set, e.g. TotalSegmentator lung_nodules"),
+                "licence": text("licence notice shown to the user"),
+                "research_only": { "type": "boolean", "description": "results are for research use only" },
+                "deterministic": { "type": "boolean", "description": "replaying the same inputs gives identical results" },
+                "measured_peak_mib": { "type": "integer", "minimum": 0, "description": "measured GPU peak of one call, in MiB" },
+                "measured_seconds": { "type": "number", "minimum": 0, "description": "measured seconds of one call" },
+                "prompt_kinds": { "type": "array", "items": { "type": "string" }, "description": "interactive prompt kinds (point, box, scribble, lasso)" },
+                "source": { "type": "string", "enum": ["measured", "passport"], "description": "where the figures come from: a field measurement or the engine's passport" },
+            }),
+            &["url", "task_tags", "research_only", "deterministic", "prompt_kinds", "source"],
+        ),
+    })
+}
+
 /// Schemas of the engine commands.
 fn engine_schema(command: &str) -> Option<(&'static str, Value)> {
     Some(match command {
@@ -215,6 +242,32 @@ fn engine_schema(command: &str) -> Option<(&'static str, Value)> {
                     "group": { "type": "string", "description": "a GPU group of the operator configuration (network.gpu_groups)" },
                 }),
                 &[],
+            ),
+        ),
+        "engine recommend" => (
+            "Ranks the allowed engines for a task, deterministically and with a reason per criterion (Stage 35). Needs the operator's capability catalog (network.engine_catalog): an unknown task is bad_request listing the known tags. Gates: the engine must cover the task (task_tags), support the modality when known, and fit the GPU budget (measured peak <= gpu_budget_mib); research-only engines are excluded unless allow_research_only (the operator must also allow them). Survivors are ranked by determinism, then interactive prompt-kind fit, then measured seconds ascending, tie-break by URL; prefer places a matching engine first. No LLM or inference: a pure function of the catalog and the engines' answers. The result lists ranked engines (engine, score, reasons) and excluded ones with their reasons; an empty ranked list is reported, never a crash.",
+            obj(
+                json!({
+                    "task": text("task tag to cover, e.g. lung_nodules (see the catalog / engine list)"),
+                    "modality": text("modality the engine must support, e.g. CT (checked against a reachable engine's info)"),
+                    "gpu_budget_mib": { "type": "integer", "minimum": 0, "description": "GPU memory budget of one call in MiB; an engine whose measured peak exceeds it is excluded" },
+                    "allow_research_only": { "type": "boolean", "description": "include research-only engines (default false; the operator's limits.allow_research_only must also be true)" },
+                    "prefer": text("engine URL or name to place first when it passes the gates"),
+                }),
+                &["task"],
+            ),
+        ),
+        "engine select" => (
+            "Runs engine recommend and picks the best engine for a task (the top of the ranking, or prefer when it matches), returning the choice and its reasons (Stage 35). The choice is a proposal: pass the returned engine URL as the engine parameter of segment interactive / segment auto; an explicit engine parameter always overrides it. No engine matches gives not_found with the reasons in engine recommend. Same inputs and gates as engine recommend; no LLM or inference.",
+            obj(
+                json!({
+                    "task": text("task tag to cover, e.g. lung_nodules (see the catalog / engine list)"),
+                    "modality": text("modality the engine must support, e.g. CT"),
+                    "gpu_budget_mib": { "type": "integer", "minimum": 0, "description": "GPU memory budget of one call in MiB" },
+                    "allow_research_only": { "type": "boolean", "description": "include research-only engines (default false; the operator must also allow them)" },
+                    "prefer": text("engine URL or name to pick when it passes the gates"),
+                }),
+                &["task"],
             ),
         ),
         "segment interactive" => (

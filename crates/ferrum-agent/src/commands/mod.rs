@@ -17,6 +17,7 @@ pub mod lineage;
 pub mod masks;
 pub mod metrics;
 pub mod pacs;
+pub mod recommend;
 pub mod review;
 pub mod segment;
 pub mod study;
@@ -98,6 +99,8 @@ pub const COMMANDS: &[(&str, Command)] = &[
     ("engine info", engine::info),
     ("engine list", engine::list),
     ("engine unload", engine::unload),
+    ("engine recommend", recommend::recommend),
+    ("engine select", recommend::select),
     ("segment interactive", interactive::interactive),
     ("segment auto", engine::auto),
     ("segment shape", masks::shape),
