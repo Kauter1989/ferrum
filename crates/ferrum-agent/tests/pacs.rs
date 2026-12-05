@@ -251,11 +251,12 @@ fn pacs_commands_refuse_disallowed_hosts() {
         assert_eq!(env["error"]["code"], "bad_request", "{cmd} should be unknown: {env:#}");
     }
     // send-off verbs are host-only: check the command's verb (last word), not
-    // a substring — `annotate restore`/`segment restore` (Stage 33) are local
-    // lineage mutations, not DICOM send-off.
+    // a substring — `annotate restore`/`segment restore` (Stage 33) and
+    // `annotate move` (Stage 38) are local mutations, not DICOM send-off
+    // (`pacs move`/C-MOVE stays host-only and has no command).
     assert!(Agent::commands().all(|c| {
         let verb = c.split(' ').next_back().unwrap_or(c);
-        !matches!(verb, "stow" | "store" | "move" | "send") && !c.starts_with("stow")
+        c == "annotate move" || (!matches!(verb, "stow" | "store" | "move" | "send") && !c.starts_with("stow"))
     }));
 }
 

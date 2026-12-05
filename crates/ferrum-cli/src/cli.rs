@@ -535,6 +535,37 @@ pub enum Annotate {
         #[arg(required = true)]
         points: Vec<String>,
     },
+    /// Marks a segment as a nodule: axis lines, optional pleura distance and a text label (Stage 38).
+    Nodule {
+        #[command(flatten)]
+        ws: Ws,
+        #[command(flatten)]
+        agent: AgentId,
+        /// Segment label of the nodule.
+        segment: u64,
+        /// Lung/pleura segment label for the distance line.
+        #[arg(long)]
+        to: Option<u64>,
+        /// Also measure the voxels at or above this value (e.g. HU of the solid part).
+        #[arg(long, allow_hyphen_values = true)]
+        solid_min: Option<f64>,
+        /// Base name of the annotations (default: the segment name).
+        #[arg(long)]
+        name: Option<String>,
+        /// Which annotations: long_axis, short_axis, pleura, summary (default: all that apply).
+        #[arg(long = "kind", value_parser = ["long_axis", "short_axis", "pleura", "summary"])]
+        kinds: Vec<String>,
+    },
+    /// Moves an annotation's geometry to new points on its own slice.
+    Move {
+        #[command(flatten)]
+        ws: Ws,
+        /// Annotation id.
+        id: u64,
+        /// The new control points (on the annotation's slice).
+        #[arg(required = true)]
+        points: Vec<String>,
+    },
     /// Lists annotations with provenance.
     List {
         #[command(flatten)]
@@ -1102,6 +1133,21 @@ fn annotate_call(a: &Annotate) -> Result<(String, Value), String> {
                 ("points", Some(points(pts)?)),
             ]),
         ),
+        Annotate::Nodule { ws: w, agent, segment, to, solid_min, name, kinds } => (
+            "annotate nodule".into(),
+            object(vec![
+                ws(w),
+                ("agent", some(agent.agent.clone())),
+                ("segment", Some(json!(segment))),
+                ("to", some(*to)),
+                ("solid_min", some(*solid_min)),
+                ("name", some(name.clone())),
+                ("kinds", (!kinds.is_empty()).then(|| json!(kinds))),
+            ]),
+        ),
+        Annotate::Move { ws: w, id, points: pts } => {
+            ("annotate move".into(), object(vec![ws(w), ("id", Some(json!(id))), ("points", Some(points(pts)?))]))
+        }
         Annotate::List { ws: w } => ("annotate list".into(), object(vec![ws(w)])),
         Annotate::Rename { ws: w, id, name } => {
             ("annotate rename".into(), object(vec![ws(w), ("id", Some(json!(id))), ("name", Some(json!(name)))]))
@@ -1438,6 +1484,55 @@ mod tests {
             .command
             .to_call();
         assert!(bad.is_err(), "malformed JSON is refused");
+    }
+
+    // covers 38.1-a, 38.5-a — CLI = MCP: the nodule and move subcommands
+    // become the same JSON params the agent expects.
+    #[test]
+    fn nodule_and_move_become_parameters() {
+        let call = |args: &[&str]| Cli::try_parse_from(args).unwrap().command.to_call().unwrap();
+        let (name, p) = call(&[
+            "ferrum-cli",
+            "annotate",
+            "nodule",
+            "-w",
+            "ws",
+            "1",
+            "--to",
+            "2",
+            "--solid-min",
+            "-300",
+            "--name",
+            "RUL nodule",
+            "--kind",
+            "long_axis",
+            "--kind",
+            "summary",
+            "--agent",
+            "run-1",
+        ]);
+        assert_eq!(name, "annotate nodule");
+        assert_eq!(p["segment"], json!(1));
+        assert_eq!(p["to"], json!(2));
+        assert_eq!(p["solid_min"], json!(-300.0));
+        assert_eq!(p["name"], "RUL nodule");
+        assert_eq!(p["kinds"], json!(["long_axis", "summary"]));
+        assert_eq!(p["agent"], "run-1");
+        let (_, plain) = call(&["ferrum-cli", "annotate", "nodule", "-w", "ws", "1"]);
+        assert!(
+            plain.get("to").is_none() && plain.get("solid_min").is_none() && plain.get("kinds").is_none(),
+            "nothing is sent unasked"
+        );
+        assert!(Cli::try_parse_from(["ferrum-cli", "annotate", "nodule", "-w", "ws"]).is_err(), "segment required");
+        assert!(
+            Cli::try_parse_from(["ferrum-cli", "annotate", "nodule", "-w", "ws", "1", "--kind", "bogus"]).is_err(),
+            "an unknown kind is refused"
+        );
+        let (name, p) = call(&["ferrum-cli", "annotate", "move", "-w", "ws", "3", "v:7,21,15", "mm:-13,1,130"]);
+        assert_eq!(name, "annotate move");
+        assert_eq!(p["id"], json!(3));
+        assert_eq!(p["points"], json!([{ "voxel": [7.0, 21.0, 15.0] }, { "patient_mm": [-13.0, 1.0, 130.0] }]));
+        assert!(Cli::try_parse_from(["ferrum-cli", "annotate", "move", "-w", "ws", "3"]).is_err(), "points required");
     }
 
     // covers 32.4-a — CLI = MCP: the pacs subcommands become the same JSON params

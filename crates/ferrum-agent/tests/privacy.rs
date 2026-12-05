@@ -122,6 +122,11 @@ fn session(agent: &Agent, ws: &str, src: &Path) -> Vec<Value> {
         ("segment threshold", json!({ "workspace": ws, "seed": { "voxel": [1, 1, 3] }, "min": -1100, "max": -900 })),
         ("segment distance", json!({ "workspace": ws, "segment": 1, "to": 2 })), // covers 17.8-d
         ("segment shape", json!({ "workspace": ws, "segment": 1, "solid_min": 350 })),
+        // covers 38.1-a, 38.5-a — the nodule package, its refresh (update path)
+        // and a geometry move
+        ("annotate nodule", json!({ "workspace": ws, "segment": 1, "to": 2, "solid_min": 350, "agent": "t" })),
+        ("annotate nodule", json!({ "workspace": ws, "segment": 1, "to": 2, "solid_min": 350, "agent": "t" })),
+        ("annotate move", json!({ "workspace": ws, "id": 0, "points": [{ "voxel": [9, 9, 3] }] })),
         ("segment metrics", json!({ "workspace": ws, "segment": 1, "describe": true })), // covers 18.4-d
         ("segment metrics", json!({ "workspace": ws, "segment": 1, "profile": "clinical", "describe": true })),
         ("segment list", json!({ "workspace": ws })),

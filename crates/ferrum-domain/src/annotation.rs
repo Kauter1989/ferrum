@@ -332,6 +332,13 @@ impl AnnotationSet {
         self.items.get(&id).map(|e| e.key)
     }
 
+    /// Moves an annotation to another slice, keeping its geometry, name and
+    /// provenance (the in-plane millimetres are unchanged). Returns `false`
+    /// if the annotation does not exist.
+    pub fn set_slice(&mut self, id: AnnotationId, key: SliceKey) -> bool {
+        self.items.get_mut(&id).map(|e| e.key = key).is_some()
+    }
+
     /// All annotations in creation order: id, slice, annotation and name.
     pub fn iter(&self) -> impl Iterator<Item = (AnnotationId, SliceKey, &Annotation, &str)> {
         self.items.iter().map(|(id, e)| (*id, e.key, &e.annotation, e.name.as_str()))
@@ -455,6 +462,27 @@ mod tests {
         assert_eq!(all, vec![(d, 7, "Distance", "Tumour diameter".to_string()), (t, 2, "Text", "Text 2".to_string())]);
         set.remove(d);
         assert_eq!(set.name(d), None);
+    }
+
+    #[test]
+    fn set_slice_moves_the_key_and_keeps_the_rest() {
+        let mut set = AnnotationSet::default();
+        let k = SliceKey::new(SliceAxis::Axial, 3);
+        let id = set.add_with(
+            k,
+            Annotation::Distance { a: Vec2::ZERO, b: Vec2::new(3.0, 4.0) },
+            Provenance::agent(Some("a".into()), Timestamp(1)),
+        );
+        set.rename(id, "axis");
+        let target = SliceKey::new(SliceAxis::Axial, 7);
+        assert!(set.set_slice(id, target));
+        assert_eq!(set.slice_of(id), Some(target));
+        assert_eq!(set.name(id), Some("axis"));
+        assert_eq!(set.get(id).unwrap().value(), Some(5.0), "the geometry is unchanged");
+        assert_eq!(set.provenance(id).unwrap().author, crate::Author::Agent { id: Some("a".into()) });
+        assert_eq!(set.on_slice(k).count(), 0);
+        assert_eq!(set.on_slice(target).count(), 1);
+        assert!(!set.set_slice(99, target), "an unknown id is refused");
     }
 
     #[test]

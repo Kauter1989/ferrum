@@ -1792,6 +1792,151 @@
       "additionalProperties": false
     }
   },
+  "annotate nodule": {
+    "description": "Marks a segment as a nodule (Stage 38): Distance annotations for the axial long and short axis on the segment's largest axial slice (the end points of segment shape), a Distance to the pleura when to names the lung/pleura segment (the two closest points of segment distance, drawn in-plane on the lesion-side slice), and a Text label with the key numbers (mean diameter, volume, pleura distance, solid share) — facts from voxels, no category or stage. All proposed by the agent for a person to confirm, with lineage. Idempotent: the annotations are named Nodule <name> long axis / short axis / to pleura / summary; a re-call updates the same-named ones (a new revision) instead of duplicating them, and moves them to the current slice. Only the agent's own annotations are touched; a person's or a confirmed one is refused. kinds selects a subset (default: all that apply; pleura needs to).",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "workspace": {
+          "type": "string",
+          "description": "workspace directory; relative paths go below the operator's workspace root"
+        },
+        "segment": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "segment label of the nodule"
+        },
+        "to": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "lung/pleura segment label: the distance to its outer surface (holes filled) is drawn; without it there is no pleura line"
+        },
+        "solid_min": {
+          "type": "number",
+          "description": "also measure the voxels of the segment at or above this value (HU on CT) and report their share in the label; the caller's threshold, a measurement, not a classification"
+        },
+        "name": {
+          "type": "string",
+          "description": "base name of the annotations (default: the segment name; at most 4096 characters); keep it stable to refresh the same package across segment renames"
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "long_axis",
+              "short_axis",
+              "pleura",
+              "summary"
+            ]
+          },
+          "description": "which annotations to write (default: all that apply; pleura needs to)"
+        },
+        "agent": {
+          "type": "string",
+          "description": "id of the agent or harness session, recorded in the provenance of what it creates"
+        }
+      },
+      "required": [
+        "workspace",
+        "segment"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "annotate move": {
+    "description": "Replaces the geometry of an annotation the agent created with new points on its own slice (parity with the desktop Move tool): distance 2, angle 3, area ≥ 3, rectangle 2 opposite corners, text 1 (its text is kept). The slice cannot change. A revised lineage entry is appended. Only your own annotations; a person's or a confirmed one is refused.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "workspace": {
+          "type": "string",
+          "description": "workspace directory; relative paths go below the operator's workspace root"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "annotation id"
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "description": "a point",
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "voxel": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "description": "0-based voxel (i, j, k) of the canonical LPS grid; integers are voxel centres"
+                  }
+                },
+                "required": [
+                  "voxel"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "patient_mm": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "description": "LPS patient millimetres"
+                  }
+                },
+                "required": [
+                  "patient_mm"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "render": {
+                    "type": "string",
+                    "pattern": "^r-[0-9]+$",
+                    "description": "id of an earlier render"
+                  },
+                  "pixel": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 2,
+                    "maxItems": 2,
+                    "description": "pixel (x, y) of that render; pixel centres lie at +0.5"
+                  }
+                },
+                "required": [
+                  "render",
+                  "pixel"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "minItems": 1,
+          "description": "the new control points, on the annotation's own slice: distance 2, angle 3, area ≥ 3, rectangle 2, text 1"
+        }
+      },
+      "required": [
+        "workspace",
+        "id",
+        "points"
+      ],
+      "additionalProperties": false
+    }
+  },
   "annotate list": {
     "description": "Lists annotations with values, points and provenance.",
     "parameters": {
@@ -1809,7 +1954,7 @@
     }
   },
   "annotate rename": {
-    "description": "Renames an annotation the agent created.",
+    "description": "Renames an annotation the agent created; a person's or a confirmed one is refused.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1836,7 +1981,7 @@
     }
   },
   "annotate delete": {
-    "description": "Deletes an annotation the agent created.",
+    "description": "Deletes an annotation the agent created; a person's or a confirmed one is refused.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1858,7 +2003,7 @@
     }
   },
   "annotate restore": {
-    "description": "Re-applies a past revision of an annotation as a new mutation (Stage 33): geometry, name and text return to the recorded state; a restored entry is appended, the history is never rewritten. A deleted annotation is re-created under a new id. Only your own annotations.",
+    "description": "Re-applies a past revision of an annotation as a new mutation (Stage 33): geometry, name and text return to the recorded state; a restored entry is appended, the history is never rewritten. A deleted annotation is re-created under a new id. Only your own annotations; a confirmed one is refused.",
     "parameters": {
       "type": "object",
       "properties": {
