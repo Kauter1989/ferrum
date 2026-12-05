@@ -191,3 +191,147 @@ def test_the_measurement_tools_draw_through_the_host_and_show_its_values():
         assert unit in text, f"the panel does not display the {unit} unit"
     assert "measureCanvasRef" in text, "there is no measurement overlay canvas"
     assert "drawAnnotation(ctx, a, toScreen)" in text, "committed annotations are not drawn"
+
+
+def _sync_source(text: str) -> str:
+    """The live-sync callback's source, from its definition to its dependency list."""
+    start = text.index("const syncFromHost = React.useCallback(")
+    end = text.index("}, [refreshToken]);", start)
+    return text[start:end]
+
+
+def test_the_poll_timer_syncs_the_host_state_and_keeps_the_annotations_cadence():
+    """36.1-b/c, the poll-by-rev fallback: one timer, guarded by the session.
+
+    The panel reads /api/state every 500 ms and applies a changed rev without
+    a reconnect; the annotations keep their 5 s cadence on the same timer.
+    The heavy label-grid fetch is gated behind the light /api/labels.json
+    sha256, so a view-only change never re-uploads the grid. The session
+    generation stops a reconnect's old loop, and an unmount bumps it so an
+    in-flight fetch cannot apply to a page that is gone.
+    """
+    # covers 36.1-b, 36.1-c
+    text = BUNDLE.read_text(encoding="utf-8")
+    sync = _sync_source(text)
+
+    interval = text[text.index("pollTimer.current = setInterval(") :]
+    interval = interval[: interval.index("}, 500);")]
+    assert "syncFromHost()" in interval, "the poll timer does not run the live sync"
+    assert "sessionGen.current !== gen" in interval, "the poll loop is not guarded by the session generation"
+    assert "fetchAnnotations()" in interval, "the annotations poll was dropped from the timer"
+    assert "ticks % 10 === 0" in interval, "the annotations no longer ride at their 5 s cadence"
+
+    assert 'fetch(clean + "/api/state?token="' in sync, "the sync does not read the host state with the token"
+    assert 'fetch(clean + "/api/labels?token="' in sync, "the sync does not re-fetch the label grid"
+    # The heavy grid fetch is gated behind the light /api/labels.json sha256: a
+    # view-only rev change (a scroll, a window, a plane) must NOT re-upload the
+    # grid. If the gate is removed these assertions fail (the branch is gone).
+    assert 'fetch(clean + "/api/labels.json?token="' in sync, "the sync does not read the light label description"
+    assert sync.index("/api/labels.json?token=") < sync.index("/api/labels?token="), (
+        "the heavy grid fetch is not preceded by the light description"
+    )
+    assert "if (labDoc.sha256 !== labelsShaRef.current) {" in sync, "the grid fetch is not gated by the sha256"
+    gate = sync[sync.index("if (labDoc.sha256 !== labelsShaRef.current) {") :]
+    gate = gate[: gate.index("const items =")]
+    assert 'fetch(clean + "/api/labels?token="' in gate, "the heavy grid fetch is outside the sha gate"
+    assert "view.set_labels(" in gate, "set_labels is outside the sha gate (a view-only change re-uploads the grid)"
+    assert "labelsShaRef.current = labDoc.sha256" in gate, "the grid hash is not recorded after the upload"
+    assert "/api/volume" not in sync, "the sync re-fetches the voxels (they are taken once)"
+    assert "loadWasm" not in sync, "the sync reconnects the renderer instead of updating it"
+    assert "FerrumView.create" not in sync, "the sync recreates the view instead of updating it"
+    assert "st.rev === revRef.current" in sync, "the sync does not gate on the host revision"
+    assert "sessionGen.current !== gen" in sync, "an in-flight sync is not dropped after a reconnect"
+    # A 401 goes through the existing token-refresh path, not a blank panel.
+    assert "stateResponse.status === 401" in sync, "the sync does not recognise a refused token"
+    assert "labMetaResponse.status === 401" in sync, "the label description does not recognise a refused token"
+    assert "refreshToken()" in sync, "a refused token does not trigger the refresh path"
+    # The revision is committed only after the renderer took the state, so a
+    # failed apply retries on the next tick instead of being skipped.
+    assert sync.index("view.set_labels(") < sync.index("revRef.current = st.rev"), (
+        "the revision is committed before the state reached the renderer"
+    )
+
+    # Connect baselines the revision it applied and resets it for a new session;
+    # the plane/window baselines are the panel's own values at connect.
+    connect = text[text.index("const connect = React.useCallback(") :]
+    connect = connect[: connect.index("}, [origin, token, renderMode, draw, syncFromHost]);")]
+    assert "revRef.current = null" in connect, "a reconnect keeps the old session's revision"
+    assert 'planeRef.current = "axial"' in connect, "a reconnect keeps the old session's plane"
+    assert 'if (typeof st.rev === "number") revRef.current = st.rev;' in connect, (
+        "connect does not baseline the revision it applied"
+    )
+    assert "windowRef.current = { center: header.value_range[0], width: header.value_range[1] }" in connect, (
+        "connect does not baseline the window it set"
+    )
+    # Connect baselines the grid hash and the segment signature so the first
+    # poll does not re-upload what connect just applied; a reconnect resets them.
+    assert 'take("/api/labels.json", "json")' in connect, "connect does not read the grid hash to baseline it"
+    assert "labelsShaRef.current = labDoc.sha256" in connect, "connect does not baseline the grid hash"
+    assert "segmentsSigRef.current = JSON.stringify(items)" in connect, (
+        "connect does not baseline the segment signature"
+    )
+    assert "labelsShaRef.current = null" in connect, "a reconnect keeps the old session's grid hash"
+    assert "segmentsSigRef.current = null" in connect, "a reconnect keeps the old session's segment signature"
+
+    # Unmount stops the timer and invalidates an in-flight sync.
+    unmount = text[text.index("React.useEffect(() => () => {") :]
+    unmount = unmount[: unmount.index("}, []);")]
+    assert "clearInterval(pollTimer.current)" in unmount, "unmount does not stop the poll timer"
+    assert "sessionGen.current += 1" in unmount, "an in-flight sync can apply after unmount"
+
+
+def test_a_changed_revision_reaches_the_renderer_and_the_camera_stays_local():
+    """36.1-b: what a changed rev applies, and what it must not.
+
+    The label grid, the segment metadata, the overlay and the view fields
+    reach the local renderer without a reconnect. The grid re-upload is gated
+    by its sha256 and the segment metadata by a cheap signature. Each view
+    field is applied only when it differs from the panel's own value (28.2-a:
+    the person's next input wins, the echo of a pushed input is a no-op). The
+    camera is not synced — orbit/zoom stay local until 37.2 — and the sync
+    pushes nothing back, so it cannot feed its own echo.
+    """
+    # covers 36.1-b
+    text = BUNDLE.read_text(encoding="utf-8")
+    sync = _sync_source(text)
+
+    assert "view.set_labels(new Uint32Array(info.dims), new Uint8Array(labBytes))" in sync, (
+        "the changed label grid does not reach the renderer"
+    )
+    assert "for (const seg of items)" in sync, "the segment metadata is not walked"
+    assert "view.set_segment(" in sync, "the segments do not reach the renderer"
+    assert "catch (segErr)" in sync, "one bad segment can disable the whole overlay"
+    # The metadata is gated by a cheap signature and re-applied after a grid
+    # upload (set_labels resets the set) even when the signature is unchanged.
+    assert "const sig = JSON.stringify(items)" in sync, "the segment metadata has no cheap signature"
+    assert "if (gridUploaded || sig !== segmentsSigRef.current) {" in sync, (
+        "the metadata is not gated by its signature / the grid-upload flag"
+    )
+    meta = sync[sync.index("if (gridUploaded || sig !== segmentsSigRef.current) {") :]
+    meta = meta[: meta.index("const ov =")]
+    assert "view.set_segment(" in meta, "set_segment is outside the metadata gate"
+    assert "segmentsSigRef.current = sig" in meta, "the signature is not recorded after the metadata apply"
+    assert "view.set_overlay(shown, fillOpacity, style)" in sync, "the overlay display is not applied"
+    assert "overlayRef.current = { shown, fill: fillOpacity, style }" in sync, "the overlay ref is not kept in step"
+    for setter in ("setOverlayShown(shown)", "setOverlayStyle(style)", "setOverlayFill(fillOpacity)"):
+        assert setter in sync, f"the overlay UI does not follow the host ({setter})"
+
+    assert "view.set_mode(st.component)" in sync, "the host component does not reach set_mode"
+    assert "st.component !== modeRef.current" in sync, "the mode is applied without a diff against the panel"
+    assert "view.set_slice(st.plane, st.slice_index)" in sync, "the host plane/slice does not reach set_slice"
+    assert "st.plane !== planeRef.current" in sync, "the plane is applied without a diff"
+    assert "st.slice_index !== sliceRef.current" in sync, "the slice is applied without a diff"
+    assert "view.set_window(win.center, win.width)" in sync, "the host window does not reach set_window"
+    assert "win.center !== localWin.center" in sync, "the window center is applied without a diff"
+    assert "win.width !== localWin.width" in sync, "the window width is applied without a diff"
+    # The refs stay in step, so the next diff is against the applied value.
+    assert "modeRef.current = st.component" in sync, "modeRef is not kept in step"
+    assert "planeRef.current = st.plane" in sync, "planeRef is not kept in step"
+    assert "sliceRef.current = st.slice_index" in sync, "sliceRef is not kept in step"
+
+    # The camera stays local (37.2) and the sync pushes nothing back to the host.
+    assert "camera" not in sync, "the sync touches the camera (deferred to 37.2)"
+    assert ".orbit(" not in sync, "the sync drives the camera orbit"
+    assert ".zoom(" not in sync, "the sync drives the camera zoom"
+    assert "pushInput" not in sync, "the sync pushes inputs back (an echo loop)"
+    assert "sendInput" not in sync, "the sync sends inputs back (an echo loop)"
