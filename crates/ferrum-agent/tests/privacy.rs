@@ -132,6 +132,9 @@ fn session(agent: &Agent, ws: &str, src: &Path) -> Vec<Value> {
         ("segment list", json!({ "workspace": ws })),
         ("review list", json!({ "workspace": ws })),
         ("export bundle", json!({ "workspace": ws, "formats": ["ferrum", "dicom"] })),
+        // covers 39.1-a, 39.2-a — the aggregate table and the physician report
+        ("metrics table", json!({ "workspace": ws, "profile": "clinical" })),
+        ("export report", json!({ "workspace": ws, "formats": ["html", "md", "json"], "solid_min": 350, "to": 2 })),
     ];
     calls.iter().map(|(c, p)| agent.run(c, p)).collect()
 }
@@ -154,11 +157,19 @@ fn outputs_contain_no_identifiers() {
     assert_eq!(envelopes[2]["data"]["value_unit"], "HU", "a real CT series");
     assert!(envelopes[1]["warnings"].to_string().contains("slice spacing is irregular"), "{:#}", envelopes[1]);
     for sub in ["renders", "export"] {
-        for entry in std::fs::read_dir(ws.join(sub)).unwrap() {
-            let path = entry.unwrap().path();
-            let bytes = std::fs::read(&path).unwrap();
-            let bytes = if path.extension().is_some_and(|e| e == "gz") { gunzip(&bytes) } else { bytes };
-            scan_text(&path.display().to_string(), &String::from_utf8_lossy(&bytes), &mut found);
+        // walk recursively: export report writes export/report/ (Stage 39)
+        let mut stack = vec![ws.join(sub)];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                let bytes = std::fs::read(&path).unwrap();
+                let bytes = if path.extension().is_some_and(|e| e == "gz") { gunzip(&bytes) } else { bytes };
+                scan_text(&path.display().to_string(), &String::from_utf8_lossy(&bytes), &mut found);
+            }
         }
     }
     // the workspace's own annotation file follows the same rules
