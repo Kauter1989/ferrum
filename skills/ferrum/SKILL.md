@@ -77,4 +77,7 @@ Parameters are checked against JSON Schemas (`ferrum-cli schema`).
   export files.
 - `reference/safety.md`: privacy, provenance, review, operator settings.
 - `reference/segmentation.md`: engine workflows, quality checks, limits.
+- `reference/nodule-assessment.md`: the end-to-end lung-nodule scenario
+  (engine choice → detect → refine → measure/annotate → table/report →
+  review), with narration templates and the separate interpretation skill.
 - `schemas/commands.json`: JSON Schemas of all parameters.
