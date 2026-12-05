@@ -135,7 +135,8 @@ ws/ct1/
 ├── engine_inputs.json  # ferrum-engine-inputs v1 (absent when there are none)
 ├── renders/          # images written by the agent interface
 ├── audit.jsonl       # one JSON object per line
-└── lineage.jsonl     # ferrum-lineage/1, content history (absent when empty)
+├── lineage.jsonl     # ferrum-lineage/1, content history (absent when empty)
+└── narration.jsonl   # ferrum-narration/1, demo commentary (absent when empty)
 ```
 
 ```json
@@ -263,6 +264,34 @@ voxels are a follow-up and are never stored here. See
   a silent drop.
 - Actor names are operator/host-given; the file passes the identifier scan.
 
+**Narration (Stage 36):** `narration.jsonl` (`ferrum-narration/1`) is
+append-only, one JSON object per demo commentary step the agent appends
+with `demo narrate` (36.4-a). The view host serves it at
+`GET /api/narration` and the browser panel polls it as a feed (36.4-b).
+The recorded session and its replay are a later PR (36.4-c).
+
+```json
+{"id":1,"phase":"detect","text":"a 4 mm focus in the right upper lobe","ts":"2026-12-01T12:00:00Z","actor":"agent","view_target":{"plane":"axial","slice_index":12},"segment":3}
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | monotonic, 1-based; assigned on append, never reused |
+| `phase` | the demo phase (`select`, `detect`, `refine`, `measure`, `report`, …; default `step`) |
+| `text` | agent-authored facts and reasoning — no patient identifiers (the privacy scan covers it); non-empty, at most 4096 characters |
+| `ts` | RFC 3339, set on append |
+| `actor` | who narrated (`agent` for the agent command) |
+| `view_target` | optional object: what the step refers to in the view |
+| `segment` | optional segment label (1..=255) the step refers to |
+
+- The workspace keeps the last 1024 steps; an over-cap file is rewritten
+  atomically (oldest evicted first) and ids stay monotonic across evictions.
+- Reads are bounded: regular files only, at most 8 MiB; a malformed line is
+  an error, never a silent skip.
+- A step is a proposal, not a decision: it confirms or rejects nothing.
+- Concurrent appends are serialised by the workspace lock (the agent takes
+  it, as `view set` does).
+
 **Change notifications (16.8):** `ferrum_io::workspace::changes` tells
 the agent, the viewer and a host's panels what changed in a workspace.
 Changes are computed by comparing the files with the state read before,
@@ -317,6 +346,8 @@ part of it. A change of the encoding changes the tag.
 - The manifest holds paths and hashes only.
 - `annotations.json` copies the study identification (UIDs, date,
   description) from the source header, as the annotation export does.
+- `narration.jsonl` holds agent-authored facts and reasoning only — no
+  patient identifiers; the privacy scan covers the text (Stage 36).
 - Keep workspaces where the source data may live.
 
 ## 5. DICOM export

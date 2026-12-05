@@ -75,7 +75,13 @@ window.__ModuleLoader__.load({
 			segRow: { display: "flex", alignItems: "center", gap: "8px", fontSize: "12px" },
 			swatch: { width: "12px", height: "12px", borderRadius: "3px", border: "1px solid var(--dsh-border, #d0d5dd)", flex: "0 0 auto" },
 			segName: { flex: "1 1 auto", minWidth: "60px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
-			segMeta: { font: "11px ui-monospace, monospace", opacity: 0.7, flex: "0 0 auto" }
+			segMeta: { font: "11px ui-monospace, monospace", opacity: 0.7, flex: "0 0 auto" },
+			// The narration feed (36.4-b): the latest steps, newest first, in
+			// the annotation list's spirit — a bounded scrollable text block.
+			narrationList: { display: "flex", flexDirection: "column", gap: "3px", maxHeight: "132px", overflowY: "auto", padding: "2px 0" },
+			narrationRow: { display: "flex", alignItems: "baseline", gap: "8px", fontSize: "12px" },
+			narrationPhase: { font: "11px ui-monospace, monospace", opacity: 0.7, flex: "0 0 auto", minWidth: "56px" },
+			narrationText: { flex: "1 1 auto", opacity: 0.85, whiteSpace: "pre-wrap" }
 		};
 
 		function storage() {
@@ -552,6 +558,10 @@ window.__ModuleLoader__.load({
 			const [annotations, setAnnotations] = React.useState([]);
 			const toolRef = React.useRef("navigate");
 			const annotationsRef = React.useRef([]);
+			// The agent's commentary (36.4-b): the narration feed polls
+			// /api/narration on the live timer and shows the latest steps.
+			const [narration, setNarration] = React.useState([]);
+			const narrationRef = React.useRef([]);
 			const draftRef = React.useRef(null);
 			const dimsRef = React.useRef(null);
 			const measureCanvasRef = React.useRef(null);
@@ -813,6 +823,8 @@ window.__ModuleLoader__.load({
 				draftRef.current = null;
 				annotationsRef.current = [];
 				setAnnotations([]);
+				narrationRef.current = [];
+				setNarration([]);
 				// A new session starts from its own state: the old revision,
 				// plane, grid hash and segment signature must not leak into the
 				// live poll (36.1-b).
@@ -962,13 +974,17 @@ window.__ModuleLoader__.load({
 					// (36.1-b/c, the poll-by-rev fallback): every tick reads
 					// /api/state and applies a changed rev; the annotations ride
 					// the same timer at their old 5 s cadence (every tenth tick).
+					// The narration feed (36.4-b) is light and rides every tick,
+					// so the agent's commentary appears without a reconnect.
 					fetchAnnotations();
+					fetchNarration();
 					clearInterval(pollTimer.current);
 					const gen = sessionGen.current + 1;
 					let ticks = 0;
 					pollTimer.current = setInterval(() => {
 						if (sessionGen.current !== gen) return;
 						syncFromHost();
+						fetchNarration();
 						ticks += 1;
 						if (ticks % 10 === 0) fetchAnnotations();
 					}, 500);
@@ -1015,6 +1031,36 @@ window.__ModuleLoader__.load({
 					/* host unreachable: the last values stay on screen */
 				}
 			}, []);
+
+			/**
+			 * Read the agent's commentary feed (36.4-b): the narration steps the
+			 * agent appended via `demo narrate`, served by /api/narration. Rides
+			 * the live poll timer; a 401 goes through the token-refresh path, a
+			 * reconnect drops an in-flight answer (sessionGen), and a hiccup
+			 * keeps the last good feed on screen. The text is a proposal, not a
+			 * decision — the panel only displays it.
+			 */
+			const fetchNarration = React.useCallback(async () => {
+				const gen = sessionGen.current;
+				const clean = originRef.current.trim().replace(/\/+$/, "");
+				const secret = tokenRef.current.trim();
+				if (!isLoopback(clean) || !tokenLooksValid(secret)) return;
+				try {
+					const response = await fetch(clean + "/api/narration?token=" + encodeURIComponent(secret));
+					if (response.status === 401) {
+						refreshToken();
+						return;
+					}
+					if (!response.ok) return;
+					const doc = await response.json();
+					if (sessionGen.current !== gen) return;
+					const steps = Array.isArray(doc.steps) ? doc.steps : [];
+					narrationRef.current = steps;
+					setNarration(steps);
+				} catch (e) {
+					/* host unreachable: the last good feed stays on screen */
+				}
+			}, [refreshToken]);
 			React.useEffect(() => () => {
 				clearInterval(pollTimer.current);
 				// An in-flight sync must not apply to a page that is gone: the
@@ -1573,6 +1619,20 @@ window.__ModuleLoader__.load({
 								.map((a) => a.name + " (" + a.plane + " " + a.slice_index + "): " +
 									(a.value != null ? formatMeasure(a.value, a.unit) : a.label || ""))
 								.join(" · ")
+						)
+					: null,
+				// The agent's commentary (36.4-b): the latest narration steps,
+				// phase + text, newest first so the latest is always visible.
+				// The text is a proposal, not a decision; the panel only shows it.
+				narration.length > 0
+					? h(
+							"div", { style: styles.narrationList, "aria-label": "Narration feed" },
+							narration.slice(-8).reverse().map((s) =>
+								h("div", { key: s.id, style: styles.narrationRow },
+									h("span", { style: styles.narrationPhase }, s.phase || "step"),
+									h("span", { style: styles.narrationText }, s.text || "")
+								)
+							)
 						)
 					: null,
 				// The TF editor is a render setting of the transfer_function mode

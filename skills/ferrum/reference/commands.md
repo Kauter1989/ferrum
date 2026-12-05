@@ -29,6 +29,11 @@ underscores) and a `ferrum-cli` sub-command. The parameters are listed in
 | `view set` | `workspace`, `state` (the fields above), `source_hash?` (stale → `source_changed`) | the stored state, `revision`, `source_hash`; the live viewer applies it, the person takes over at any time; no decision |
 | `view events` | `workspace`, `since?` | the person's events (`point_picked`, `roi_drawn`, `slice_changed`, `window_changed`, `camera_changed`, `plane_changed`, `segments_changed`) after a sequence number, with `next`/`dropped`; no event is a decision |
 
+## Demo narration
+| Command | Key parameters | Returns |
+|---|---|---|
+| `demo narrate` | `workspace`, `text` (agent-authored facts/reasoning, no patient identifiers; non-empty), `phase?` (default `step`), `view_target?` (object), `segment?` (label) | the stored step (`id`, `phase`, `text`, `ts`, `actor`, optional `view_target`/`segment`) and `count`; appended to `narration.jsonl` (`ferrum-narration/1`), served by the view host at `/api/narration` for the panel feed. A proposal, never a decision; the last 1024 steps are kept, ids monotonic |
+
 ## Measuring
 | Command | Key parameters | Returns |
 |---|---|---|
@@ -123,5 +128,6 @@ ferrum-cli segment interactive -w ct1 --name "Lesion" "lasso:r-0002:400,300;r-00
 ferrum-cli segment shape -w ct1 3
 ferrum-cli segment auto -w ct1 --label liver --label spleen --name-prefix ts/
 ferrum-cli segment compare -w ct1 4 9
+ferrum-cli demo narrate -w ct1 "a 4 mm focus in the right upper lobe" --phase detect --segment 3
 ferrum-cli export bundle -w ct1
 ```

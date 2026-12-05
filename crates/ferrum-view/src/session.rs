@@ -339,6 +339,21 @@ impl Session {
         annotations_json(&self.viewer)
     }
 
+    /// The agent's narration steps after `since` (all of them for `None`),
+    /// as the `ferrum-narration/1` document (Stage 36, criterion 36.4-b).
+    /// The steps are read fresh from the workspace artifact on every call:
+    /// the watcher does not track `narration.jsonl`, and the feed must show
+    /// what an agent appended without a reconnect. The text is agent-authored
+    /// facts and reasoning; the artifact holds no identifiers.
+    pub fn narration_json(&self, since: Option<u64>) -> Result<Value, ViewError> {
+        let ws = ferrum_io::Workspace::open(&self.workspace).map_err(|e| ViewError::Workspace(e.to_string()))?;
+        let steps = ws.read_narration().map_err(|e| ViewError::Workspace(e.to_string()))?;
+        let next = steps.last().map_or(0, |s| s.id);
+        let list: Vec<Value> =
+            steps.iter().filter(|s| since.is_none_or(|n| s.id > n)).map(ferrum_io::step_to_json).collect();
+        Ok(json!({ "format": ferrum_io::NARRATION_FORMAT, "steps": list, "next": next }))
+    }
+
     /// Reloads the workspace when another process changed it: a view state
     /// written by an agent is applied in full (Stage 29 — the host honours
     /// every field of the contract), and segments and annotations are

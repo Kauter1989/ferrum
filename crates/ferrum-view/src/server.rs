@@ -190,6 +190,8 @@ impl Host {
                 self.session.refresh();
                 Reply::json(StatusCode(200), self.session.annotations_json())
             }
+            // The agent's commentary for the panel feed (36.4-b).
+            "/api/narration" if get => self.narration(url),
             // A client that draws the study itself takes the voxels once. The
             // default u16 form halves the wire; ?storage=f32 keeps the old form.
             "/api/volume" if get => {
@@ -239,14 +241,7 @@ impl Host {
                     }
                 }
             }
-            "/api/input" if post => match self.session.input(body) {
-                Ok(()) => match self.session.state_json() {
-                    Ok(state) => Reply::json(StatusCode(200), state),
-                    Err(e) => internal(e),
-                },
-                Err(e @ ViewError::BadRequest(_)) => Reply::json(StatusCode(400), json!({ "error": e.to_string() })),
-                Err(e) => internal(e),
-            },
+            "/api/input" if post => self.input(body),
             // A live token rotates to a fresh one (ADR 0019); the previous token
             // stays valid for the grace window. The cookie is re-set.
             "/api/token/refresh" if post => match self.token.rotate() {
@@ -278,10 +273,36 @@ impl Host {
                 },
                 None => Reply::json(StatusCode(404), json!({ "error": "no such panel file" })),
             },
-            "/api/state" | "/api/events" | "/api/annotations" | "/api/frame.png" | "/api/volume"
+            "/api/state" | "/api/events" | "/api/annotations" | "/api/narration" | "/api/frame.png" | "/api/volume"
             | "/api/volume.json" | "/api/labels" | "/api/labels.json" | "/api/input" | "/api/token/refresh" | "/"
             | "/index.html" => Reply::json(StatusCode(405), json!({"error": "wrong method"})),
             _ => Reply::json(StatusCode(404), json!({"error": "no such route"})),
+        }
+    }
+
+    /// One person input (`POST /api/input`): apply it through the viewer's
+    /// use cases and answer with the new state; a malformed input is 400.
+    fn input(&mut self, body: &[u8]) -> Reply {
+        match self.session.input(body) {
+            Ok(()) => match self.session.state_json() {
+                Ok(state) => Reply::json(StatusCode(200), state),
+                Err(e) => internal(e),
+            },
+            Err(e @ ViewError::BadRequest(_)) => Reply::json(StatusCode(400), json!({ "error": e.to_string() })),
+            Err(e) => internal(e),
+        }
+    }
+
+    /// The narration feed (`/api/narration`, 36.4-b): refresh first so the
+    /// workspace is adopted as `/api/state` does; the steps themselves are
+    /// read fresh from `narration.jsonl`, which the watcher does not track.
+    /// `?since=<id>` returns only the steps after that id.
+    fn narration(&mut self, url: &str) -> Reply {
+        self.session.refresh();
+        let since = query_value(url, "since").and_then(|v| v.parse::<u64>().ok());
+        match self.session.narration_json(since) {
+            Ok(doc) => Reply::json(StatusCode(200), doc),
+            Err(e) => internal(e),
         }
     }
 

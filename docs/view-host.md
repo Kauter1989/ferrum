@@ -101,6 +101,7 @@ TTL.
 | `GET` | `/api/frame.png` | the state component's frame (`slice` at native resolution, `volume`/`mpr` at 512×512), `image/png`; header `X-Ferrum-Rev` |
 | `GET` | `/api/events?since=<seq>` | events with `seq` greater than `since` |
 | `GET` | `/api/annotations` | the measurements the tool machine committed, with their values (4.6, 29.2-c) |
+| `GET` | `/api/narration?since=<id>` | the agent's demo commentary steps with `id` greater than `since` (4.7, 36.4-b) |
 | `POST` | `/api/input` | one input object; answers with the new state |
 | `POST` | `/api/token/refresh` | a fresh token `{"token","expires_in"}`; re-sets the cookie (4.1) |
 | `GET` | `/api/volume` | the voxels as little-endian `u16` storage by default (`?storage=f32` for physical `f32`), `application/octet-stream`; the grid, spacing, range and storage form travel in `X-Ferrum-Volume` as JSON (26.3-a, 29.3-a). The client reconstructs `min + stored × (max − min) / 65535` |
@@ -278,6 +279,40 @@ annotations an agent wrote are adopted the way segments are.
 - `roi_drawn` names the committed annotation's `id`; this document resolves
   it to a value. Numbers and labels only: no path, UID or header value
   (25.5-a).
+
+### 4.7 Narration
+
+`GET /api/narration` serves the agent's demo commentary (Stage 36,
+criterion 36.4-b): the steps an agent appended with `demo narrate` into the
+workspace's `narration.jsonl` (`ferrum-narration/1`,
+[workspace-format.md](workspace-format.md)). The route refreshes the
+workspace first, as `/api/annotations` does, and reads the steps fresh from
+the artifact on every request (the watcher does not track the file), so a
+step appears on the next poll without a reconnect. `?since=<id>` returns
+only steps with `id` greater than `since` (the event log's convention);
+`next` is the last id, so a client can resume where it stopped.
+
+```json
+{
+  "format": "ferrum-narration/1",
+  "steps": [
+    { "id": 1, "phase": "select", "text": "opening the lung window",
+      "ts": "2026-12-01T12:00:00Z", "actor": "agent" },
+    { "id": 2, "phase": "detect", "text": "a 4 mm focus in the right upper lobe",
+      "ts": "2026-12-01T12:00:05Z", "actor": "agent",
+      "view_target": { "plane": "axial", "slice_index": 12 }, "segment": 3 }
+  ],
+  "next": 2
+}
+```
+
+- The text is agent-authored facts and reasoning — a proposal, not a
+  decision. No path, UID or header value appears here (25.5-a); the
+  identifier scan covers the artifact.
+- The workspace keeps the last 1024 steps; ids are monotonic and never
+  reused, so `since` stays valid across evictions.
+- The token guards the feed like every data route; the answer is
+  `no-store` and carries the CORS header only when authorised.
 
 ## 5. Frames
 

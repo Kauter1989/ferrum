@@ -70,6 +70,8 @@ pub mod files {
     /// Content lineage of annotations and segment metadata (JSON lines,
     /// `ferrum-lineage/1`, Stage 33).
     pub const LINEAGE: &str = "lineage.jsonl";
+    /// Demo narration steps (JSON lines, `ferrum-narration/1`, Stage 36).
+    pub const NARRATION: &str = "narration.jsonl";
 }
 
 /// One source file with the size and hash recorded at creation.
@@ -633,6 +635,90 @@ impl Workspace {
             .collect()
     }
 
+    /// Appends one narration step (`ferrum-narration/1`, Stage 36, 36.4-a):
+    /// assigns the next monotonic id and the current time, appends the line
+    /// and keeps the last [`crate::narration::MAX_NARRATION_STEPS`] steps (an
+    /// over-cap file is rewritten atomically, oldest evicted first; ids never
+    /// repeat). Returns the stored step and the number of steps kept. The
+    /// caller serialises concurrent appends (the agent takes the workspace
+    /// lock, as `view set` does).
+    pub fn append_narration(
+        &self,
+        phase: &str,
+        text: &str,
+        actor: &str,
+        view_target: Option<Value>,
+        segment: Option<u8>,
+    ) -> Result<(crate::narration::NarrationStep, usize), IoError> {
+        use crate::narration::{step_to_json, validate_fields, NarrationStep, MAX_NARRATION_STEPS};
+        let path = self.path(files::NARRATION);
+        validate_fields(phase, text, actor, view_target.as_ref(), segment).map_err(|e| IoError::invalid(&path, e))?;
+        let mut steps = self.read_narration()?;
+        let id = match steps.last() {
+            Some(s) => s.id.checked_add(1).ok_or_else(|| IoError::invalid(&path, "narration ids exhausted"))?,
+            None => 1,
+        };
+        let step = NarrationStep {
+            id,
+            phase: phase.to_owned(),
+            text: text.to_owned(),
+            ts: Timestamp::now(),
+            actor: actor.to_owned(),
+            view_target,
+            segment,
+        };
+        let mut line =
+            serde_json::to_string(&step_to_json(&step)).map_err(|e| IoError::invalid(&path, e.to_string()))?;
+        line.push('\n');
+        let mut f =
+            std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| IoError::os(&path, e))?;
+        f.write_all(line.as_bytes()).map_err(|e| IoError::os(&path, e))?;
+        steps.push(step.clone());
+        if steps.len() > MAX_NARRATION_STEPS {
+            let kept = &steps[steps.len() - MAX_NARRATION_STEPS..];
+            let mut text = String::new();
+            for s in kept {
+                text.push_str(
+                    &serde_json::to_string(&step_to_json(s)).map_err(|e| IoError::invalid(&path, e.to_string()))?,
+                );
+                text.push('\n');
+            }
+            write_atomic(&path, text.as_bytes())?;
+            steps = kept.to_vec();
+        }
+        Ok((step, steps.len()))
+    }
+
+    /// The narration steps, oldest first; empty when the file is absent. At
+    /// most the last [`crate::narration::MAX_NARRATION_STEPS`] steps are
+    /// returned. Only a regular file of bounded size is read; a malformed
+    /// line is an error naming the file.
+    pub fn read_narration(&self) -> Result<Vec<crate::narration::NarrationStep>, IoError> {
+        use crate::narration::{step_from_json, MAX_NARRATION_BYTES, MAX_NARRATION_STEPS};
+        let path = self.path(files::NARRATION);
+        if !path.exists() {
+            return Ok(Vec::new());
+        }
+        refuse_non_regular(&path)?;
+        let meta = std::fs::metadata(&path).map_err(|e| IoError::os(&path, e))?;
+        if meta.len() > MAX_NARRATION_BYTES {
+            return Err(IoError::invalid(&path, format!("narration.jsonl larger than {MAX_NARRATION_BYTES} bytes")));
+        }
+        let text = std::fs::read_to_string(&path).map_err(|e| IoError::os(&path, e))?;
+        let mut steps: Vec<_> = text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| {
+                let v: Value = serde_json::from_str(l).map_err(|e| IoError::parse(&path, e))?;
+                step_from_json(&v).map_err(|e| IoError::invalid(&path, format!("narration step: {e}")))
+            })
+            .collect::<Result<_, _>>()?;
+        if steps.len() > MAX_NARRATION_STEPS {
+            steps = steps.split_off(steps.len() - MAX_NARRATION_STEPS);
+        }
+        Ok(steps)
+    }
+
     /// Compacts the lineage (33.5-b): keeps review boundaries and the last
     /// `keep_last` per item, rewrites the file atomically and appends a
     /// `compacted` marker listing what went. `None` keeps everything. Returns
@@ -957,6 +1043,84 @@ mod tests {
         assert_eq!(revs, vec![1, 4, 5, 6]);
         assert!(log.iter().any(|e| e.is_compaction()), "a compaction marker records the drop");
         assert_eq!(ws.compact_lineage(None).unwrap(), Vec::<(u64, u64)>::new(), "keep-all drops nothing");
+    }
+
+    #[test]
+    fn narration_append_read_round_trip() {
+        // covers 36.4-a: K appends read back as K steps with monotonic ids
+        let f = fixture();
+        let ws = Workspace::create(&f.root, &f.source, &f.series, "FERRUM test").unwrap();
+        assert!(ws.read_narration().unwrap().is_empty());
+        let k = 5;
+        for i in 0..k {
+            let (step, count) =
+                ws.append_narration("detect", &format!("step {i} of the demo"), "agent", None, None).unwrap();
+            assert_eq!(step.id, (i + 1) as u64, "ids are monotonic from 1");
+            assert_eq!(count, i + 1);
+        }
+        let steps = ws.read_narration().unwrap();
+        assert_eq!(steps.len(), k);
+        let ids: Vec<u64> = steps.iter().map(|s| s.id).collect();
+        assert_eq!(ids, vec![1, 2, 3, 4, 5]);
+        assert_eq!(steps[2].text, "step 2 of the demo");
+        assert_eq!(steps[2].phase, "detect");
+        assert_eq!(steps[2].actor, "agent");
+        // another process reads the same steps
+        assert_eq!(Workspace::open(&f.root).unwrap().read_narration().unwrap(), steps);
+        // the optional fields round-trip through the file
+        let (step, _) = ws
+            .append_narration("measure", "the focus measures 4 mm", "agent", Some(json!({ "plane": "axial" })), Some(2))
+            .unwrap();
+        assert_eq!(step.id, 6);
+        let last = ws.read_narration().unwrap().pop().unwrap();
+        assert_eq!(last.view_target, Some(json!({ "plane": "axial" })));
+        assert_eq!(last.segment, Some(2));
+        // empty text and a background label are refused; nothing is appended
+        assert!(ws.append_narration("detect", "   ", "agent", None, None).is_err());
+        assert!(ws.append_narration("detect", "x", "agent", None, Some(0)).is_err());
+        assert_eq!(ws.read_narration().unwrap().len(), 6);
+        // a malformed line is an error, not a silent skip
+        let path = f.root.join(files::NARRATION);
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        text.push_str("{not json}\n");
+        std::fs::write(&path, text).unwrap();
+        assert!(ws.read_narration().is_err());
+    }
+
+    #[test]
+    fn narration_keeps_the_last_steps_and_ids_never_repeat() {
+        // covers 36.4-a: the file is bounded; eviction keeps ids monotonic
+        use crate::narration::{step_to_json, NarrationStep, MAX_NARRATION_STEPS};
+        let f = fixture();
+        let ws = Workspace::create(&f.root, &f.source, &f.series, "FERRUM test").unwrap();
+        // a file already past the cap, as another writer left it
+        let mut text = String::new();
+        for i in 1..=(MAX_NARRATION_STEPS + 3) as u64 {
+            let s = NarrationStep {
+                id: i,
+                phase: "step".into(),
+                text: format!("n{i}"),
+                ts: Timestamp(i as i64),
+                actor: "agent".into(),
+                view_target: None,
+                segment: None,
+            };
+            text.push_str(&serde_json::to_string(&step_to_json(&s)).unwrap());
+            text.push('\n');
+        }
+        std::fs::write(f.root.join(files::NARRATION), text).unwrap();
+        let steps = ws.read_narration().unwrap();
+        assert_eq!(steps.len(), MAX_NARRATION_STEPS, "the read is bounded to the last steps");
+        assert_eq!(steps[0].id, 4, "the oldest three are out of the window");
+        // the next append continues the sequence, never reusing an id, and
+        // rewrites the over-cap file atomically
+        let (step, count) = ws.append_narration("step", "after the cap", "agent", None, None).unwrap();
+        assert_eq!(step.id, (MAX_NARRATION_STEPS + 4) as u64);
+        assert_eq!(count, MAX_NARRATION_STEPS);
+        let steps = ws.read_narration().unwrap();
+        assert_eq!(steps.len(), MAX_NARRATION_STEPS);
+        assert_eq!(steps[0].id, 5, "the oldest was evicted");
+        assert_eq!(steps.last().unwrap().id, (MAX_NARRATION_STEPS + 4) as u64);
     }
 
     #[test]

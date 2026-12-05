@@ -552,7 +552,7 @@ fn the_panel_module_is_public_code_while_the_data_is_not() {
     assert_eq!(status, 404, "a path outside the two module files is refused");
 
     // Every data route still refuses a request without the token.
-    for path in ["/api/state", "/api/volume", "/api/volume.json", "/api/frame.png"] {
+    for path in ["/api/state", "/api/volume", "/api/volume.json", "/api/frame.png", "/api/narration"] {
         let (status, _) = get(&format!("{}{path}", server.url()));
         assert_eq!(status, 401, "{path} answered {status} without a token");
     }
@@ -930,6 +930,98 @@ fn agent_written_annotations_reach_the_annotations_endpoint() {
     assert!((items[0]["value"].as_f64().unwrap() - 5.0).abs() < 1e-3, "a 3-4-5 distance measures 5 mm");
     assert_eq!(items[0]["slice_index"].as_u64(), Some(4));
     assert!(!doc.to_string().contains("patient_"), "the source path never crosses the wire");
+}
+
+// covers 36.4-a/b — the agent's narration steps reach the panel feed route:
+// the artifact is the source of truth, the token guards it, and the document
+// holds no identifiers.
+#[test]
+fn agent_written_narration_reaches_the_narration_endpoint() {
+    let f = fixture(false);
+    let server = open(&f);
+    // a fresh study has no commentary
+    let (status, doc) = get_json(&token_url(&server, "/api/narration"));
+    assert_eq!(status, 200, "{doc}");
+    assert_eq!(doc["format"].as_str(), Some("ferrum-narration/1"));
+    assert_eq!(doc["steps"].as_array().unwrap().len(), 0);
+    assert_eq!(doc["next"].as_u64(), Some(0));
+
+    // the agent appends steps through the workspace artifact
+    let workspace = Workspace::open(&f.workspace).unwrap();
+    workspace.append_narration("select", "opening the lung window", "agent", None, None).unwrap();
+    workspace
+        .append_narration(
+            "detect",
+            "a 4 mm focus in the right upper lobe",
+            "agent",
+            Some(serde_json::json!({ "plane": "axial", "slice_index": 4 })),
+            Some(1),
+        )
+        .unwrap();
+    drop(workspace);
+    let (status, doc) = get_json(&token_url(&server, "/api/narration"));
+    assert_eq!(status, 200);
+    let steps = doc["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2, "the agent's steps are served: {doc}");
+    assert_eq!(steps[0]["id"].as_u64(), Some(1));
+    assert_eq!(steps[0]["phase"].as_str(), Some("select"));
+    assert_eq!(steps[0]["text"].as_str(), Some("opening the lung window"));
+    assert_eq!(steps[0]["actor"].as_str(), Some("agent"));
+    assert!(steps[0]["ts"].as_str().unwrap().contains('T'), "an RFC 3339 time");
+    assert_eq!(steps[1]["id"].as_u64(), Some(2));
+    assert_eq!(steps[1]["view_target"], serde_json::json!({ "plane": "axial", "slice_index": 4 }));
+    assert_eq!(steps[1]["segment"].as_u64(), Some(1));
+    assert_eq!(doc["next"].as_u64(), Some(2));
+
+    // numbers, labels and agent-authored text only: the study's folder name
+    // never appears (25.5-a)
+    let (_, doc) = get_json(&token_url(&server, "/api/narration"));
+    let text = doc.to_string();
+    assert!(!text.contains("Jane_Doe"), "{text}");
+    assert!(!text.contains("patient_"), "{text}");
+    assert!(!text.contains("phantom"), "{text}");
+}
+
+// covers 36.4-b — since filters like the event log does, and a step appended
+// while the host runs appears on the next poll without a reconnect.
+#[test]
+fn the_narration_feed_resumes_after_a_sequence() {
+    let f = fixture(false);
+    let server = open(&f);
+    let workspace = Workspace::open(&f.workspace).unwrap();
+    workspace.append_narration("select", "opening the lung window", "agent", None, None).unwrap();
+    workspace.append_narration("detect", "a 4 mm focus in the right upper lobe", "agent", None, None).unwrap();
+    drop(workspace);
+    let (status, doc) = get_json(&token_url(&server, "/api/narration?since=1"));
+    assert_eq!(status, 200);
+    let steps = doc["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0]["id"].as_u64(), Some(2));
+    assert_eq!(doc["next"].as_u64(), Some(2), "next is the last id, not the filtered count");
+
+    // a step appended while the host runs appears on the next poll
+    let workspace = Workspace::open(&f.workspace).unwrap();
+    workspace.append_narration("measure", "the focus measures 4 mm", "agent", None, Some(1)).unwrap();
+    drop(workspace);
+    let (_, doc) = get_json(&token_url(&server, "/api/narration?since=2"));
+    assert_eq!(doc["steps"].as_array().unwrap().len(), 1, "no reconnect is needed");
+    assert_eq!(doc["steps"][0]["phase"].as_str(), Some("measure"));
+}
+
+// covers 36.4-b — the token guards the feed like every data route; a wrong
+// method is refused, and only an authorised answer carries the CORS header.
+#[test]
+fn the_narration_feed_is_guarded_by_the_token() {
+    let f = fixture(false);
+    let server = open(&f);
+    let (status, _) = get_json(&format!("{}/api/narration", server.url()));
+    assert_eq!(status, 401);
+    let (status, _) = get_json(&format!("{}/api/narration?token=0000", server.url()));
+    assert_eq!(status, 401);
+    let (status, _) = post(&token_url(&server, "/api/narration"), "{}");
+    assert_eq!(status, 405);
+    assert_eq!(cors(&token_url(&server, "/api/narration")).as_deref(), Some("*"));
+    assert_eq!(cors(&format!("{}/api/narration", server.url())), None);
 }
 
 // covers 29.1-a — the volume frame is the 3D view at the fixed size, its

@@ -9,6 +9,7 @@ use crate::params::Params;
 use crate::study::{Study, VolumeCache};
 
 pub mod annotate;
+pub mod demo;
 pub mod engine;
 pub mod export;
 pub mod inspect;
@@ -80,6 +81,7 @@ pub const COMMANDS: &[(&str, Command)] = &[
     ("view set", view_state::set),
     ("view state", view_state::state),
     ("view events", view_state::events),
+    ("demo narrate", demo::narrate),
     ("probe", inspect::probe),
     ("stats", inspect::stats),
     ("profile", inspect::profile),

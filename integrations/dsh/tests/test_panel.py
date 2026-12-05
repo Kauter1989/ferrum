@@ -533,3 +533,42 @@ def test_the_controls_are_never_disabled_while_the_agent_works():
     # No agent-busy/locked flag gates the controls anywhere in the bundle.
     for flag in ("agentBusy", "agentWorking", "locked", "busy"):
         assert flag not in text, f"the panel gates controls on {flag}"
+
+
+def test_the_narration_feed_polls_and_renders_the_agent_steps():
+    """36.4-b: the panel shows the agent's commentary in real time.
+
+    The feed polls /api/narration on the live timer, guards an in-flight
+    answer with the session generation, recovers a 401 through the token
+    refresh, and keeps the last good feed on a hiccup. The latest steps are
+    rendered phase + text, newest first. Removing the fetch or the render
+    fails this test (non-vacuous).
+    """
+    # covers 36.4-b
+    text = BUNDLE.read_text(encoding="utf-8")
+
+    feed = _handler_source(text, "fetchNarration", "}, [refreshToken]);")
+    assert 'fetch(clean + "/api/narration?token="' in feed, "the feed does not read /api/narration with the token"
+    assert "response.status === 401" in feed, "the feed does not recognise a refused token"
+    assert "refreshToken()" in feed, "a refused token does not trigger the refresh path"
+    assert "sessionGen.current !== gen" in feed, "an in-flight feed answer is not dropped after a reconnect"
+    assert "setNarration(steps)" in feed, "the feed does not update the narration state"
+    assert "catch" in feed, "a host hiccup can throw out of the poll"
+
+    # The feed rides the live poll timer (every tick — the document is light).
+    interval = text[text.index("pollTimer.current = setInterval(") :]
+    interval = interval[: interval.index("}, 500);")]
+    assert "fetchNarration()" in interval, "the narration poll was dropped from the timer"
+
+    # Connect resets the feed and takes the steps already narrated.
+    connect = text[text.index("const connect = React.useCallback(") :]
+    connect = connect[: connect.index("}, [origin, token, renderMode, draw, syncFromHost]);")]
+    assert "narrationRef.current = []" in connect, "a reconnect keeps the old session's feed"
+    assert "setNarration([])" in connect, "a reconnect keeps the old session's feed on screen"
+    assert "fetchNarration()" in connect, "connect does not take the steps already narrated"
+
+    # The render: the latest steps, phase + text, newest first.
+    assert '"aria-label": "Narration feed"' in text, "there is no narration feed"
+    assert "narration.slice(-8).reverse().map((s) =>" in text, "the feed does not show the latest steps newest first"
+    assert "s.phase" in text, "the feed does not render the phase"
+    assert "s.text" in text, "the feed does not render the text"
