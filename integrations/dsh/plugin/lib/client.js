@@ -447,9 +447,15 @@ window.__ModuleLoader__.load({
 		 *  2. the host composite (`crates/ferrum-view/src/frame.rs` `mpr_quarters`
 		 *     + `fit_rect`): 512×512, axial top-left, 3D top-right, coronal
 		 *     bottom-left, sagittal bottom-right, integer-scale fit. The native
-		 *     pixel is placed at the centre of its span so the host's integer
-		 *     inverse (`(p − image_rect.min) × native / image_rect.size`) lands on
-		 *     it. The quadrant-order parity itself is 37.2-b (deferred).
+		 *     pixel is placed at the centre of its span and the host's integer
+		 *     inverse (`(p − image_rect.min) × native / image_rect.size`) reads
+		 *     that voxel — except when the plane is larger than the 256-px
+		 *     quarter and `fit_rect` crops (scale 1, e.g. a 512×512 CT axial):
+		 *     the inverse is then many-to-one and resolves only even native
+		 *     indices, so the readout can land on a neighbour voxel (≤1). That
+		 *     bound is inherent to the host's integer crop, not a panel math
+		 *     error; the value and voxel shown stay internally consistent. The
+		 *     quadrant-order parity itself is 37.2-b (deferred).
 		 */
 		function mprProbePixel(clientX, clientY, rect, dims) {
 			const cw = rect.width, ch = rect.height;
