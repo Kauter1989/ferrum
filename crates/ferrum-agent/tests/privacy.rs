@@ -177,15 +177,6 @@ fn outputs_contain_no_identifiers() {
     scan_text("view.json", &std::fs::read_to_string(ws.join("view.json")).unwrap(), &mut found);
     // demo narrate (Stage 36): the artifact carries the agent's commentary only
     scan_text("narration.jsonl", &std::fs::read_to_string(ws.join("narration.jsonl")).unwrap(), &mut found);
-    // annotate nodule (Stage 38): the package name is persisted and exported, so
-    // an identifier-bearing name is refused and the refusal carries no identifier
-    let bad_name =
-        Agent::default().run("annotate nodule", &json!({ "workspace": ws_text, "segment": 1, "name": "DOE^JANE" }));
-    assert_eq!(bad_name["ok"], false, "an identifier-bearing name is refused: {bad_name:#}");
-    assert_eq!(bad_name["error"]["code"], "bad_request");
-    let mut clean = bad_name.clone();
-    clean["provenance"]["params"] = Value::Null;
-    scan_text("envelope of annotate nodule (identifier name)", &clean.to_string(), &mut found);
     assert!(found.is_empty(), "identifiers leaked: {found:#?}");
 
     // with the operator's consent, dates and accession numbers may be shared

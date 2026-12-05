@@ -586,7 +586,7 @@ fn annotate_schema(command: &str) -> Option<(&'static str, Value)> {
                     "segment": integer(1, "segment label of the nodule"),
                     "to": integer(1, "lung/pleura segment label: the distance to its outer surface (holes filled) is drawn; without it there is no pleura line"),
                     "solid_min": { "type": "number", "description": "also measure the voxels of the segment at or above this value (HU on CT) and report their share in the label; the caller's threshold, a measurement, not a classification" },
-                    "name": text("base name of the annotations (default: the segment name; at most 4096 characters, no patient identifier); keep it stable to refresh the same package across segment renames"),
+                    "name": text("base name of the annotations (default: the segment name; at most 4096 characters); keep it stable to refresh the same package across segment renames"),
                     "kinds": { "type": "array", "items": { "type": "string", "enum": ["long_axis", "short_axis", "pleura", "summary"] }, "description": "which annotations to write (default: all that apply; pleura needs to)" },
                     "agent": agent(),
                 }),

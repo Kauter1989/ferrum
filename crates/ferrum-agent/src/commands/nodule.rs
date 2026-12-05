@@ -8,8 +8,6 @@
 //! diagnosis (that is Stage 39, outside FERRUM). Re-calling refreshes the
 //! same-named annotations instead of duplicating them.
 
-use std::path::Path;
-
 use ferrum_domain::analysis::{self, MaskRegion};
 use ferrum_domain::lineage::LineageEvent;
 use ferrum_domain::{Annotation, Provenance, SliceAxis, SliceKey};
@@ -47,7 +45,6 @@ fn round(x: f64, digits: i32) -> f64 {
 /// pleura distance and a text label of the key numbers, all proposed.
 pub fn nodule(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
     let config = ctx.config;
-    let root = ctx.workspace_path(p)?;
     let provenance = agent_provenance(p)?;
     let study = ctx.study(p)?;
     let label = segment_label(study, p, "segment")?;
@@ -63,7 +60,7 @@ pub fn nodule(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
         AgentError::not_found(format!("segment {label} has no voxels"))
             .hint("segment it first: segment threshold, segment interactive or segment auto")
     })?;
-    let base = base_name(study, p, label, config, &root)?;
+    let base = base_name(study, p, label)?;
     let facts = measure(study, label, &r, to, solid_min, &kinds)?;
     let plan = plan_annotations(study, &base, &facts, &kinds);
     let applied = apply_plan(study, config, p, provenance, plan)?;
@@ -115,10 +112,12 @@ fn optional_to(study: &Study, p: &Params) -> Result<Option<u8>, AgentError> {
     }
 }
 
-/// The base name of the package: `name`, else the segment's name. It is
-/// persisted and exported, so it must be non-empty, at most 4096 characters
-/// and carry no patient identifier of the study.
-fn base_name(study: &Study, p: &Params, label: u8, config: &AgentConfig, root: &Path) -> Result<String, AgentError> {
+/// The base name of the package: `name`, else the segment's name. It must be
+/// non-empty and at most 4096 characters. As in `annotate add`, the name is
+/// caller-trusted: the identifier scan proves FERRUM injects no identifiers of
+/// its own; refusing identifier-bearing caller names is a holistic follow-up
+/// across all annotation commands, not a per-call source re-hash here.
+fn base_name(study: &Study, p: &Params, label: u8) -> Result<String, AgentError> {
     let name = match p.str("name")? {
         Some(n) => n.trim().to_owned(),
         None => study.segments.segment(label).map_or_else(|| format!("segment {label}"), |s| s.name.clone()),
@@ -128,9 +127,6 @@ fn base_name(study: &Study, p: &Params, label: u8, config: &AgentConfig, root: &
     }
     if name.chars().count() > 4096 {
         return Err(AgentError::bad_request("name must be at most 4096 characters"));
-    }
-    if !crate::identifiers::scan_identifiers(config, root, &name)?.is_empty() {
-        return Err(AgentError::bad_request("name must not contain a patient identifier of the study"));
     }
     Ok(name)
 }

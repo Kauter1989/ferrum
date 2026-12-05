@@ -1817,7 +1817,7 @@
         },
         "name": {
           "type": "string",
-          "description": "base name of the annotations (default: the segment name; at most 4096 characters, no patient identifier); keep it stable to refresh the same package across segment renames"
+          "description": "base name of the annotations (default: the segment name; at most 4096 characters); keep it stable to refresh the same package across segment renames"
         },
         "kinds": {
           "type": "array",
