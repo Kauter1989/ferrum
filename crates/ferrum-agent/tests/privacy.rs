@@ -122,7 +122,9 @@ fn session(agent: &Agent, ws: &str, src: &Path) -> Vec<Value> {
         ("segment threshold", json!({ "workspace": ws, "seed": { "voxel": [1, 1, 3] }, "min": -1100, "max": -900 })),
         ("segment distance", json!({ "workspace": ws, "segment": 1, "to": 2 })), // covers 17.8-d
         ("segment shape", json!({ "workspace": ws, "segment": 1, "solid_min": 350 })),
-        // covers 38.1-a, 38.5-a — the nodule package and a geometry move
+        // covers 38.1-a, 38.5-a — the nodule package, its refresh (update path)
+        // and a geometry move
+        ("annotate nodule", json!({ "workspace": ws, "segment": 1, "to": 2, "solid_min": 350, "agent": "t" })),
         ("annotate nodule", json!({ "workspace": ws, "segment": 1, "to": 2, "solid_min": 350, "agent": "t" })),
         ("annotate move", json!({ "workspace": ws, "id": 0, "points": [{ "voxel": [9, 9, 3] }] })),
         ("segment metrics", json!({ "workspace": ws, "segment": 1, "describe": true })), // covers 18.4-d
@@ -175,6 +177,15 @@ fn outputs_contain_no_identifiers() {
     scan_text("view.json", &std::fs::read_to_string(ws.join("view.json")).unwrap(), &mut found);
     // demo narrate (Stage 36): the artifact carries the agent's commentary only
     scan_text("narration.jsonl", &std::fs::read_to_string(ws.join("narration.jsonl")).unwrap(), &mut found);
+    // annotate nodule (Stage 38): the package name is persisted and exported, so
+    // an identifier-bearing name is refused and the refusal carries no identifier
+    let bad_name =
+        Agent::default().run("annotate nodule", &json!({ "workspace": ws_text, "segment": 1, "name": "DOE^JANE" }));
+    assert_eq!(bad_name["ok"], false, "an identifier-bearing name is refused: {bad_name:#}");
+    assert_eq!(bad_name["error"]["code"], "bad_request");
+    let mut clean = bad_name.clone();
+    clean["provenance"]["params"] = Value::Null;
+    scan_text("envelope of annotate nodule (identifier name)", &clean.to_string(), &mut found);
     assert!(found.is_empty(), "identifiers leaked: {found:#?}");
 
     // with the operator's consent, dates and accession numbers may be shared

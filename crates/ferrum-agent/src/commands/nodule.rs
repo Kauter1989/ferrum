@@ -8,9 +8,11 @@
 //! diagnosis (that is Stage 39, outside FERRUM). Re-calling refreshes the
 //! same-named annotations instead of duplicating them.
 
+use std::path::Path;
+
 use ferrum_domain::analysis::{self, MaskRegion};
 use ferrum_domain::lineage::LineageEvent;
-use ferrum_domain::{Annotation, Provenance, ReviewStatus, SliceAxis, SliceKey};
+use ferrum_domain::{Annotation, Provenance, SliceAxis, SliceKey};
 use ferrum_radiomics::ValueUnit;
 use glam::{DVec3, Vec2};
 use serde_json::{json, Value};
@@ -21,7 +23,7 @@ use super::masks::{region, segment_label, solid_json, surface_distance, voxel_ml
 use super::segment::segment_json;
 use super::Ctx;
 use crate::config::AgentConfig;
-use crate::envelope::{AgentError, ErrorCode, Output};
+use crate::envelope::{AgentError, Output};
 use crate::params::Params;
 use crate::points::{describe, voxel_to_plane_mm};
 use crate::study::Study;
@@ -45,6 +47,7 @@ fn round(x: f64, digits: i32) -> f64 {
 /// pleura distance and a text label of the key numbers, all proposed.
 pub fn nodule(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
     let config = ctx.config;
+    let root = ctx.workspace_path(p)?;
     let provenance = agent_provenance(p)?;
     let study = ctx.study(p)?;
     let label = segment_label(study, p, "segment")?;
@@ -60,7 +63,7 @@ pub fn nodule(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
         AgentError::not_found(format!("segment {label} has no voxels"))
             .hint("segment it first: segment threshold, segment interactive or segment auto")
     })?;
-    let base = base_name(study, p, label)?;
+    let base = base_name(study, p, label, config, &root)?;
     let facts = measure(study, label, &r, to, solid_min, &kinds)?;
     let plan = plan_annotations(study, &base, &facts, &kinds);
     let applied = apply_plan(study, config, p, provenance, plan)?;
@@ -112,14 +115,22 @@ fn optional_to(study: &Study, p: &Params) -> Result<Option<u8>, AgentError> {
     }
 }
 
-/// The base name of the package: `name`, else the segment's name.
-fn base_name(study: &Study, p: &Params, label: u8) -> Result<String, AgentError> {
+/// The base name of the package: `name`, else the segment's name. It is
+/// persisted and exported, so it must be non-empty, at most 4096 characters
+/// and carry no patient identifier of the study.
+fn base_name(study: &Study, p: &Params, label: u8, config: &AgentConfig, root: &Path) -> Result<String, AgentError> {
     let name = match p.str("name")? {
         Some(n) => n.trim().to_owned(),
         None => study.segments.segment(label).map_or_else(|| format!("segment {label}"), |s| s.name.clone()),
     };
     if name.is_empty() {
         return Err(AgentError::bad_request("name must not be empty"));
+    }
+    if name.chars().count() > 4096 {
+        return Err(AgentError::bad_request("name must be at most 4096 characters"));
+    }
+    if !crate::identifiers::scan_identifiers(config, root, &name)?.is_empty() {
+        return Err(AgentError::bad_request("name must not contain a patient identifier of the study"));
     }
     Ok(name)
 }
@@ -243,18 +254,6 @@ fn plan_annotations(study: &Study, base: &str, f: &Facts, kinds: &[String]) -> V
     plan
 }
 
-/// A person's confirmed annotation is never refreshed (as for segments).
-fn refuse_confirmed(study: &Study, id: u64, name: &str) -> Result<(), AgentError> {
-    if study.annotations.provenance(id).is_some_and(|pv| pv.status == ReviewStatus::Confirmed) {
-        return Err(AgentError::new(
-            ErrorCode::Forbidden,
-            format!("annotation {id} ({name}) was confirmed by a person; agents do not change confirmed annotations"),
-        )
-        .hint("ask the person to reopen it in the desktop app, or give another name"));
-    }
-    Ok(())
-}
-
 /// Writes the package: a same-named annotation of the agent's own is updated
 /// (a new revision), anything else is created. Rights are checked for every
 /// item before anything is written; the lineage records each mutation.
@@ -267,10 +266,15 @@ fn apply_plan(
 ) -> Result<Vec<(u64, bool)>, AgentError> {
     let mut existing = Vec::new();
     for item in &plan {
-        let id = study.annotations.iter().find(|(_, _, _, n)| *n == item.name.as_str()).map(|(id, ..)| id);
+        // match by name AND kind, so a same-named annotation of another kind
+        // (e.g. a person's Text) is never converted into a package distance
+        let id = study
+            .annotations
+            .iter()
+            .find(|(_, _, a, n)| *n == item.name.as_str() && a.kind() == item.annotation.kind())
+            .map(|(id, ..)| id);
         if let Some(id) = id {
             own_annotation(study, id)?;
-            refuse_confirmed(study, id, &item.name)?;
         }
         existing.push(id);
     }
@@ -292,6 +296,11 @@ fn apply_plan(
         };
         applied.push((id, old.is_none()));
     }
+    // The workspace has no cross-file transaction: as in `annotate add`, the
+    // annotations are saved first, then each lineage entry is appended. If a
+    // record fails mid-loop the annotations are already persisted and the
+    // error surfaces (internal); the entries appended so far stay. Rights are
+    // checked for every item before any mutation, so a refusal writes nothing.
     study.save_annotations(config)?;
     for (id, created) in &applied {
         let event = if *created { LineageEvent::Created } else { LineageEvent::Revised };

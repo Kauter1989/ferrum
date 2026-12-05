@@ -549,7 +549,7 @@ fn lineage_schema(command: &str) -> Option<(&'static str, Value)> {
             obj(json!({ "workspace": workspace(), "label": integer(0, "segment label (optional; all when omitted)") }), &["workspace"]),
         ),
         "annotate restore" => (
-            "Re-applies a past revision of an annotation as a new mutation (Stage 33): geometry, name and text return to the recorded state; a restored entry is appended, the history is never rewritten. A deleted annotation is re-created under a new id. Only your own annotations.",
+            "Re-applies a past revision of an annotation as a new mutation (Stage 33): geometry, name and text return to the recorded state; a restored entry is appended, the history is never rewritten. A deleted annotation is re-created under a new id. Only your own annotations; a confirmed one is refused.",
             obj(json!({ "workspace": workspace(), "id": integer(0, "annotation id"), "rev": integer(1, "revision to restore"), "agent": agent() }), &["workspace", "id", "rev"]),
         ),
         "segment restore" => (
@@ -586,7 +586,7 @@ fn annotate_schema(command: &str) -> Option<(&'static str, Value)> {
                     "segment": integer(1, "segment label of the nodule"),
                     "to": integer(1, "lung/pleura segment label: the distance to its outer surface (holes filled) is drawn; without it there is no pleura line"),
                     "solid_min": { "type": "number", "description": "also measure the voxels of the segment at or above this value (HU on CT) and report their share in the label; the caller's threshold, a measurement, not a classification" },
-                    "name": text("base name of the annotations (default: the segment name); keep it stable to refresh the same package across segment renames"),
+                    "name": text("base name of the annotations (default: the segment name; at most 4096 characters, no patient identifier); keep it stable to refresh the same package across segment renames"),
                     "kinds": { "type": "array", "items": { "type": "string", "enum": ["long_axis", "short_axis", "pleura", "summary"] }, "description": "which annotations to write (default: all that apply; pleura needs to)" },
                     "agent": agent(),
                 }),
@@ -594,7 +594,7 @@ fn annotate_schema(command: &str) -> Option<(&'static str, Value)> {
             ),
         ),
         "annotate move" => (
-            "Replaces the geometry of an annotation the agent created with new points on its own slice (parity with the desktop Move tool): distance 2, angle 3, area ≥ 3, rectangle 2 opposite corners, text 1 (its text is kept). The slice cannot change. A revised lineage entry is appended. Only your own annotations; a person's is forbidden.",
+            "Replaces the geometry of an annotation the agent created with new points on its own slice (parity with the desktop Move tool): distance 2, angle 3, area ≥ 3, rectangle 2 opposite corners, text 1 (its text is kept). The slice cannot change. A revised lineage entry is appended. Only your own annotations; a person's or a confirmed one is refused.",
             obj(
                 json!({
                     "workspace": workspace(),
@@ -606,11 +606,11 @@ fn annotate_schema(command: &str) -> Option<(&'static str, Value)> {
         ),
         "annotate list" => ("Lists annotations with values, points and provenance.", ws_only()),
         "annotate rename" => (
-            "Renames an annotation the agent created.",
+            "Renames an annotation the agent created; a person's or a confirmed one is refused.",
             obj(json!({ "workspace": workspace(), "id": integer(0, "annotation id"), "name": text("new name") }), &["workspace", "id", "name"]),
         ),
         "annotate delete" => (
-            "Deletes an annotation the agent created.",
+            "Deletes an annotation the agent created; a person's or a confirmed one is refused.",
             obj(json!({ "workspace": workspace(), "id": integer(0, "annotation id") }), &["workspace", "id"]),
         ),
         _ => return None,

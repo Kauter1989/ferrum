@@ -1,7 +1,7 @@
 //! `annotate add|list|rename|delete|move`: named annotations, saved in the
 //! workspace as `ferrum-annotations` v2 with agent provenance.
 
-use ferrum_domain::{Annotation, AnnotationReport, Author, Provenance, SliceKey, Timestamp};
+use ferrum_domain::{Annotation, AnnotationReport, Author, Provenance, ReviewStatus, SliceKey, Timestamp};
 use ferrum_io::provenance::provenance_json;
 use glam::{Vec2, Vec3};
 use serde_json::{json, Value};
@@ -108,20 +108,32 @@ pub fn list(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
     Ok(Output::new(json!({ "annotations": items })))
 }
 
-/// Checks that annotation `id` exists and was created by an agent: agents
-/// never change what a person drew or an engine proposed.
+/// Checks that annotation `id` exists, was created by an agent, and has not
+/// been confirmed by a person: agents never change what a person drew, an
+/// engine proposed, or a person confirmed (as `changeable_segment` for
+/// segments). Shared by `annotate move|rename|delete|restore` and the
+/// `annotate nodule` refresh.
 pub(crate) fn own_annotation(study: &Study, id: u64) -> Result<(), AgentError> {
-    match study.annotations.provenance(id) {
-        None => Err(AgentError::not_found(format!("unknown annotation {id}")).hint("see annotate list")),
-        Some(pv) if !matches!(pv.author, Author::Agent { .. }) => Err(AgentError::new(
+    let Some(pv) = study.annotations.provenance(id) else {
+        return Err(AgentError::not_found(format!("unknown annotation {id}")).hint("see annotate list"));
+    };
+    if !matches!(pv.author, Author::Agent { .. }) {
+        return Err(AgentError::new(
             ErrorCode::Forbidden,
             format!(
                 "annotation {id} was created by a {}; agents may change only their own annotations",
                 pv.author.kind()
             ),
-        )),
-        Some(_) => Ok(()),
+        ));
     }
+    if pv.status == ReviewStatus::Confirmed {
+        return Err(AgentError::new(
+            ErrorCode::Forbidden,
+            format!("annotation {id} was confirmed by a person; agents do not change confirmed annotations"),
+        )
+        .hint("ask the person to reopen it in the desktop app, or work on a new annotation"));
+    }
+    Ok(())
 }
 
 fn id_param(p: &Params) -> Result<u64, AgentError> {
@@ -196,7 +208,8 @@ fn with_points(a: &Annotation, mm: Vec<Vec2>) -> Result<Annotation, AgentError> 
 /// `annotate move`: replaces the geometry of an annotation the agent created
 /// with new points on its own slice (parity with the desktop Move tool,
 /// which drags an annotation within its slice); the slice cannot change.
-/// A `revised` lineage entry is appended (Stage 38, 38.5-a).
+/// A person's or a person-confirmed annotation is refused. A `revised`
+/// lineage entry is appended (Stage 38, 38.5-a).
 pub fn move_annotation(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
     let config = ctx.config;
     let study = ctx.study(p)?;

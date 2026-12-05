@@ -1817,7 +1817,7 @@
         },
         "name": {
           "type": "string",
-          "description": "base name of the annotations (default: the segment name); keep it stable to refresh the same package across segment renames"
+          "description": "base name of the annotations (default: the segment name; at most 4096 characters, no patient identifier); keep it stable to refresh the same package across segment renames"
         },
         "kinds": {
           "type": "array",
@@ -1845,7 +1845,7 @@
     }
   },
   "annotate move": {
-    "description": "Replaces the geometry of an annotation the agent created with new points on its own slice (parity with the desktop Move tool): distance 2, angle 3, area ≥ 3, rectangle 2 opposite corners, text 1 (its text is kept). The slice cannot change. A revised lineage entry is appended. Only your own annotations; a person's is forbidden.",
+    "description": "Replaces the geometry of an annotation the agent created with new points on its own slice (parity with the desktop Move tool): distance 2, angle 3, area ≥ 3, rectangle 2 opposite corners, text 1 (its text is kept). The slice cannot change. A revised lineage entry is appended. Only your own annotations; a person's or a confirmed one is refused.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1954,7 +1954,7 @@
     }
   },
   "annotate rename": {
-    "description": "Renames an annotation the agent created.",
+    "description": "Renames an annotation the agent created; a person's or a confirmed one is refused.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1981,7 +1981,7 @@
     }
   },
   "annotate delete": {
-    "description": "Deletes an annotation the agent created.",
+    "description": "Deletes an annotation the agent created; a person's or a confirmed one is refused.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -2003,7 +2003,7 @@
     }
   },
   "annotate restore": {
-    "description": "Re-applies a past revision of an annotation as a new mutation (Stage 33): geometry, name and text return to the recorded state; a restored entry is appended, the history is never rewritten. A deleted annotation is re-created under a new id. Only your own annotations.",
+    "description": "Re-applies a past revision of an annotation as a new mutation (Stage 33): geometry, name and text return to the recorded state; a restored entry is appended, the history is never rewritten. A deleted annotation is re-created under a new id. Only your own annotations; a confirmed one is refused.",
     "parameters": {
       "type": "object",
       "properties": {

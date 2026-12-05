@@ -46,6 +46,31 @@ fn phantom() -> (Volume, u64, u64) {
     (v, focus, core)
 }
 
+/// A focus near the lung block's superior face: the nearest surface point is
+/// on another axial slice (k=24) than the focus-side closest voxel (k=23), so
+/// the pleura line must be projected in-plane. Same grid and block as
+/// [`phantom`]; the focus is centred at (14, 20, 21) with radii 6, 6, 4 mm.
+fn phantom_cross_slice() -> Volume {
+    let dims = Dims3::new(40, 40, 30);
+    let mut values = vec![-1000.0f32; dims.voxel_count()];
+    for k in 0..30u32 {
+        for j in 0..40u32 {
+            for i in 0..40u32 {
+                let idx = dims.index(i, j, k);
+                if (2..=28).contains(&i) && (8..=32).contains(&j) && (6..=24).contains(&k) {
+                    values[idx] = -500.0;
+                }
+                let (di, dj, dk) = (f64::from(i) - 14.0, f64::from(j) - 20.0, f64::from(k) - 21.0);
+                if di * di / 36.0 + dj * dj / 36.0 + (2.0 * dk) * (2.0 * dk) / 16.0 <= 1.0 {
+                    values[idx] = 100.0;
+                }
+            }
+        }
+    }
+    let v = Volume::from_physical(dims, Vec3::new(1.0, 1.0, 2.0), &values).unwrap();
+    v.with_geometry(Geometry { origin: Vec3::new(-20.0, -20.0, 100.0), direction: Mat3::IDENTITY })
+}
+
 struct Fixture {
     _dir: tempfile::TempDir,
     data: PathBuf,
@@ -286,6 +311,7 @@ fn nodule_ownership_and_bad_requests() {
     assert_eq!(f.err("annotate nodule", json!({ "segment": 1, "kinds": ["bogus"] })), "bad_request");
     assert_eq!(f.err("annotate nodule", json!({ "segment": 1, "kinds": [] })), "bad_request");
     assert_eq!(f.err("annotate nodule", json!({ "segment": 1, "name": "  " })), "bad_request");
+    assert_eq!(f.err("annotate nodule", json!({ "segment": 1, "name": "x".repeat(4097) })), "bad_request");
     // an empty segment is not_found
     f.ok(
         "segment threshold",
@@ -293,12 +319,12 @@ fn nodule_ownership_and_bad_requests() {
     );
     f.ok("segment edit", json!({ "segment": 3, "op": "remove_small", "min_ml": 1000.0 }));
     assert_eq!(f.err("annotate nodule", json!({ "segment": 3 })), "not_found");
-    // a person's annotation carrying the package's name is never touched
+    // a person's annotation carrying the package's name and kind is never touched
     let ws = ferrum_io::Workspace::open(Path::new(&f.ws)).unwrap();
     let mut set = ferrum_domain::AnnotationSet::default();
     set.add(
         ferrum_domain::SliceKey::new(ferrum_domain::SliceAxis::Axial, 15),
-        ferrum_domain::Annotation::Text { pos: glam::Vec2::ONE, text: "radiologist".into() },
+        ferrum_domain::Annotation::Distance { a: glam::Vec2::ZERO, b: glam::Vec2::new(5.0, 0.0) },
     );
     set.rename(0, "Nodule Focus long axis");
     let report = ferrum_domain::AnnotationReport::build(PathBuf::new(), Default::default(), &phantom().0, &set);
@@ -451,4 +477,105 @@ fn nodule_and_move_cli_equals_mcp() {
         assert_eq!(comparable(&direct, &cli_root), comparable(via_mcp, &mcp_root), "{c}");
         assert_eq!(result["isError"], direct["ok"] != true);
     }
+}
+
+#[test]
+fn move_refuses_a_confirmed_annotation() {
+    // covers 38.5-a, B1/S1 — a person-confirmed agent annotation is never
+    // moved (nor renamed/deleted/restored); geometry and lineage unchanged.
+    let f = fixture(AgentConfig { allow_harness_confirmation: true, ..AgentConfig::default() });
+    f.open();
+    let added = f.ok(
+        "annotate add",
+        json!({ "kind": "distance", "plane": "axial", "agent": "run-1",
+                "points": [{ "voxel": [6, 20, 15] }, { "voxel": [22, 20, 15] }] }),
+    )["annotation"]
+        .clone();
+    let id = added["id"].as_u64().unwrap();
+    f.ok("review confirm", json!({ "annotation": id, "by": "dr.k" }));
+    let before = f.ok("annotation history", json!({ "id": id }))["history"].as_array().unwrap().len();
+    assert_eq!(
+        f.err("annotate move", json!({ "id": id, "points": [{ "voxel": [7, 21, 15] }, { "voxel": [23, 21, 15] }] })),
+        "forbidden"
+    );
+    let a = f.ok("annotate list", json!({}))["annotations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == id)
+        .unwrap()
+        .clone();
+    assert_eq!(a["points"][0]["voxel_index"], json!([6, 20, 15]), "geometry unchanged");
+    assert_eq!(a["points"][1]["voxel_index"], json!([22, 20, 15]));
+    assert_eq!(
+        f.ok("annotation history", json!({ "id": id }))["history"].as_array().unwrap().len(),
+        before,
+        "no new lineage entry"
+    );
+    // the shared guard covers the other agent verbs too
+    assert_eq!(f.err("annotate rename", json!({ "id": id, "name": "x" })), "forbidden");
+    assert_eq!(f.err("annotate delete", json!({ "id": id })), "forbidden");
+    assert_eq!(f.err("annotate restore", json!({ "id": id, "rev": 1 })), "forbidden");
+}
+
+#[test]
+fn nodule_pleura_line_projects_across_slices() {
+    // covers 38.1-a, S2 — the nearest pleura point lies on another axial slice:
+    // the line is drawn in-plane on the lesion-side slice (drawn_mm < mm) with
+    // a warning; independent oracle (focus near the lung's superior face).
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    ferrum_io::write_nifti(&phantom_cross_slice(), &data.join("p.nii.gz")).unwrap();
+    let ws = dir.path().join("ws").to_string_lossy().into_owned();
+    let agent = Agent::new(AgentConfig::default());
+    let ok = |c: &str, mut p: Value| {
+        p["workspace"] = json!(ws);
+        let e = agent.run(c, &p);
+        assert_eq!(e["ok"], true, "{c}: {e:#}");
+        e
+    };
+    ok("study open", json!({ "path": data.join("p.nii.gz"), "modality": "CT" }));
+    ok("segment threshold", json!({ "seed": { "voxel": [14, 20, 21] }, "min": 50, "max": 150, "name": "Focus" }));
+    ok("segment threshold", json!({ "seed": { "voxel": [2, 8, 6] }, "min": -600, "max": -400, "name": "Lung" }));
+    let env = ok("annotate nodule", json!({ "segment": 1, "to": 2 }));
+    let d = &env["data"];
+    let pl = &d["measurements"]["to_pleura"];
+    close(&pl["mm"], 2.0, 1e-9);
+    close(&pl["drawn_mm"], 0.0, 1e-9);
+    assert!(pl["drawn_mm"].as_f64().unwrap() < pl["mm"].as_f64().unwrap(), "in-plane < 3D minimum");
+    assert_eq!(pl["slice_number"], 24, "the lesion-side closest slice (k=23)");
+    assert_eq!(pl["inside"], true);
+    assert_eq!(d["measurements"]["axes_slice_number"], 22, "the axes stay on their own slice");
+    let line = named(d, "Nodule Focus to pleura");
+    assert_eq!(line["slice_number"], 24);
+    assert_eq!(line["points"][0]["voxel_index"], json!([14, 20, 23]));
+    assert_eq!(line["points"][1]["voxel_index"], json!([14, 20, 23]), "the surface point projected in-plane");
+    close(&line["value"], 0.0, 1e-9);
+    assert!(env["warnings"].to_string().contains("closest points lie on axial slices"), "{env:#}");
+}
+
+#[test]
+fn nodule_does_not_convert_a_same_named_other_kind() {
+    // covers 38.1-a, NIT b — a person's Text carrying a package name is left
+    // alone; the package creates its own Distance, never converts the Text.
+    let f = fixture(AgentConfig::default());
+    f.open();
+    f.make_segments();
+    let ws = ferrum_io::Workspace::open(Path::new(&f.ws)).unwrap();
+    let mut set = ferrum_domain::AnnotationSet::default();
+    set.add(
+        ferrum_domain::SliceKey::new(ferrum_domain::SliceAxis::Axial, 15),
+        ferrum_domain::Annotation::Text { pos: glam::Vec2::ONE, text: "radiologist".into() },
+    );
+    set.rename(0, "Nodule Focus long axis");
+    let report = ferrum_domain::AnnotationReport::build(PathBuf::new(), Default::default(), &phantom().0, &set);
+    ws.save_annotations(&report, "test").unwrap();
+    let d = f.ok("annotate nodule", json!({ "segment": 1 }));
+    assert_eq!(named(&d, "Nodule Focus long axis")["type"], "Distance");
+    let list = f.ok("annotate list", json!({}))["annotations"].as_array().unwrap().clone();
+    let text = list.iter().find(|a| a["id"] == 0).unwrap();
+    assert_eq!(text["type"], "Text", "the person's Text is not converted");
+    assert_eq!(text["text"], "radiologist");
+    assert_eq!(text["provenance"]["author"]["kind"], "human");
 }
