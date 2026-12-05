@@ -9,6 +9,11 @@ Engines are separate programs behind `ferrum-engine/1`: nnInteractive
 results are **proposals** made by the engine at your request; a clinician
 confirms them. Design: FERRUM's `docs/agent-segmentation.md`.
 
+For the full end-to-end **lung-nodule assessment** — engine choice (35),
+narration (36), driving the view (28/37), the nodule package (38), the
+table/report (39) and review — see `nodule-assessment.md`. §3 below is its
+segmentation core (scenario S3).
+
 ## 0. Preflight (every task)
 1. `study info`: modality, `value_unit`, spacing, warnings. Stop on the
    wrong modality, missing coverage or strongly irregular slices.
