@@ -560,6 +560,63 @@ fn lineage_schema(command: &str) -> Option<(&'static str, Value)> {
     })
 }
 
+/// Schemas of the annotation commands (`annotate add|nodule|move|list|rename|delete`).
+fn annotate_schema(command: &str) -> Option<(&'static str, Value)> {
+    Some(match command {
+        "annotate add" => (
+            "Adds an annotation on one slice, proposed by the agent for review.",
+            obj(
+                json!({
+                    "workspace": workspace(),
+                    "kind": { "type": "string", "enum": ["distance", "angle", "area", "rectangle", "text"] },
+                    "plane": plane(),
+                    "points": points(1, "points on one slice: distance 2, angle 3, area ≥ 3, rectangle 2 opposite corners, text 1"),
+                    "name": text("name shown in the viewer"),
+                    "text": text("text of a text annotation"),
+                    "agent": agent(),
+                }),
+                &["workspace", "kind", "plane", "points"],
+            ),
+        ),
+        "annotate nodule" => (
+            "Marks a segment as a nodule (Stage 38): Distance annotations for the axial long and short axis on the segment's largest axial slice (the end points of segment shape), a Distance to the pleura when to names the lung/pleura segment (the two closest points of segment distance, drawn in-plane on the lesion-side slice), and a Text label with the key numbers (mean diameter, volume, pleura distance, solid share) — facts from voxels, no category or stage. All proposed by the agent for a person to confirm, with lineage. Idempotent: the annotations are named Nodule <name> long axis / short axis / to pleura / summary; a re-call updates the same-named ones (a new revision) instead of duplicating them, and moves them to the current slice. Only the agent's own annotations are touched; a person's or a confirmed one is refused. kinds selects a subset (default: all that apply; pleura needs to).",
+            obj(
+                json!({
+                    "workspace": workspace(),
+                    "segment": integer(1, "segment label of the nodule"),
+                    "to": integer(1, "lung/pleura segment label: the distance to its outer surface (holes filled) is drawn; without it there is no pleura line"),
+                    "solid_min": { "type": "number", "description": "also measure the voxels of the segment at or above this value (HU on CT) and report their share in the label; the caller's threshold, a measurement, not a classification" },
+                    "name": text("base name of the annotations (default: the segment name); keep it stable to refresh the same package across segment renames"),
+                    "kinds": { "type": "array", "items": { "type": "string", "enum": ["long_axis", "short_axis", "pleura", "summary"] }, "description": "which annotations to write (default: all that apply; pleura needs to)" },
+                    "agent": agent(),
+                }),
+                &["workspace", "segment"],
+            ),
+        ),
+        "annotate move" => (
+            "Replaces the geometry of an annotation the agent created with new points on its own slice (parity with the desktop Move tool): distance 2, angle 3, area ≥ 3, rectangle 2 opposite corners, text 1 (its text is kept). The slice cannot change. A revised lineage entry is appended. Only your own annotations; a person's is forbidden.",
+            obj(
+                json!({
+                    "workspace": workspace(),
+                    "id": integer(0, "annotation id"),
+                    "points": points(1, "the new control points, on the annotation's own slice: distance 2, angle 3, area ≥ 3, rectangle 2, text 1"),
+                }),
+                &["workspace", "id", "points"],
+            ),
+        ),
+        "annotate list" => ("Lists annotations with values, points and provenance.", ws_only()),
+        "annotate rename" => (
+            "Renames an annotation the agent created.",
+            obj(json!({ "workspace": workspace(), "id": integer(0, "annotation id"), "name": text("new name") }), &["workspace", "id", "name"]),
+        ),
+        "annotate delete" => (
+            "Deletes an annotation the agent created.",
+            obj(json!({ "workspace": workspace(), "id": integer(0, "annotation id") }), &["workspace", "id"]),
+        ),
+        _ => return None,
+    })
+}
+
 /// Description and parameter schema of `command`, or `None` if unknown.
 pub fn command_schema(command: &str) -> Option<(&'static str, Value)> {
     if let Some(s) = engine_schema(command)
@@ -569,6 +626,7 @@ pub fn command_schema(command: &str) -> Option<(&'static str, Value)> {
         .or_else(|| export_schema(command))
         .or_else(|| pacs_schema(command))
         .or_else(|| lineage_schema(command))
+        .or_else(|| annotate_schema(command))
     {
         return Some(s);
     }
@@ -612,30 +670,6 @@ pub fn command_schema(command: &str) -> Option<(&'static str, Value)> {
         "measure distance" => measure(2, "Distance between two points in mm, with an uncertainty of one voxel spacing."),
         "measure angle" => measure(3, "Angle at the second of three points, in degrees."),
         "measure area" => measure(3, "Area of a planar polygon through the points, in mm²."),
-        "annotate add" => (
-            "Adds an annotation on one slice, proposed by the agent for review.",
-            obj(
-                json!({
-                    "workspace": workspace(),
-                    "kind": { "type": "string", "enum": ["distance", "angle", "area", "rectangle", "text"] },
-                    "plane": plane(),
-                    "points": points(1, "points on one slice: distance 2, angle 3, area ≥ 3, rectangle 2 opposite corners, text 1"),
-                    "name": text("name shown in the viewer"),
-                    "text": text("text of a text annotation"),
-                    "agent": agent(),
-                }),
-                &["workspace", "kind", "plane", "points"],
-            ),
-        ),
-        "annotate list" => ("Lists annotations with values, points and provenance.", ws_only()),
-        "annotate rename" => (
-            "Renames an annotation the agent created.",
-            obj(json!({ "workspace": workspace(), "id": integer(0, "annotation id"), "name": text("new name") }), &["workspace", "id", "name"]),
-        ),
-        "annotate delete" => (
-            "Deletes an annotation the agent created.",
-            obj(json!({ "workspace": workspace(), "id": integer(0, "annotation id") }), &["workspace", "id"]),
-        ),
         "segment list" => ("Lists segments with voxel count, volume in ml and provenance.", ws_only()),
         "segment threshold" => (
             "Region growing (6-connected) from a seed within a value range; the result is a new segment proposed by the agent. Existing segments are kept.",

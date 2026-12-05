@@ -17,6 +17,7 @@ pub mod interactive;
 pub mod lineage;
 pub mod masks;
 pub mod metrics;
+pub mod nodule;
 pub mod pacs;
 pub mod recommend;
 pub mod review;
@@ -89,6 +90,8 @@ pub const COMMANDS: &[(&str, Command)] = &[
     ("measure angle", inspect::measure_angle),
     ("measure area", inspect::measure_area),
     ("annotate add", annotate::add),
+    ("annotate nodule", nodule::nodule),
+    ("annotate move", annotate::move_annotation),
     ("annotate list", annotate::list),
     ("annotate rename", annotate::rename),
     ("annotate delete", annotate::delete),

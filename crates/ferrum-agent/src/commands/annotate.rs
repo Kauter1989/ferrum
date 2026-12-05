@@ -1,9 +1,9 @@
-//! `annotate add|list|rename|delete`: named annotations, saved in the
+//! `annotate add|list|rename|delete|move`: named annotations, saved in the
 //! workspace as `ferrum-annotations` v2 with agent provenance.
 
 use ferrum_domain::{Annotation, AnnotationReport, Author, Provenance, SliceKey, Timestamp};
 use ferrum_io::provenance::provenance_json;
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use serde_json::{json, Value};
 
 use super::inspect::points;
@@ -81,7 +81,7 @@ fn report(study: &Study) -> AnnotationReport {
 }
 
 /// One annotation as JSON (`null` for an unknown id).
-fn entry(study: &Study, id: u64) -> Value {
+pub(crate) fn entry(study: &Study, id: u64) -> Value {
     report(study).annotations.iter().find(|a| a.id == id).map_or(Value::Null, |a| record(study, a))
 }
 
@@ -161,4 +161,74 @@ pub fn delete(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
         super::lineage::record_annotation_deleted(study, config, id, s, super::lineage::agent_actor(p))?;
     }
     Ok(Output::new(json!({ "deleted": id })))
+}
+
+/// The same annotation with new control points (in-plane mm); the point
+/// count must fit its kind, as for `annotate add`. A text keeps its text.
+fn with_points(a: &Annotation, mm: Vec<Vec2>) -> Result<Annotation, AgentError> {
+    let n = mm.len();
+    let need = |k: usize, what: &str| {
+        if n == k {
+            Ok(())
+        } else {
+            Err(AgentError::bad_request(format!("{what} needs {k} points, got {n}")))
+        }
+    };
+    Ok(match a {
+        Annotation::Distance { .. } => need(2, "a distance").map(|()| Annotation::Distance { a: mm[0], b: mm[1] })?,
+        Annotation::Rect { .. } => {
+            need(2, "a rectangle (opposite corners)").map(|()| Annotation::Rect { a: mm[0], b: mm[1] })?
+        }
+        Annotation::Angle { .. } => {
+            need(3, "an angle").map(|()| Annotation::Angle { a: mm[0], vertex: mm[1], b: mm[2] })?
+        }
+        Annotation::Polygon { .. } if n >= 3 => Annotation::Polygon { points: mm },
+        Annotation::Polygon { .. } => {
+            return Err(AgentError::bad_request(format!("an area needs at least 3 points, got {n}")))
+        }
+        Annotation::Text { text, .. } => {
+            need(1, "a text")?;
+            Annotation::Text { pos: mm[0], text: text.clone() }
+        }
+    })
+}
+
+/// `annotate move`: replaces the geometry of an annotation the agent created
+/// with new points on its own slice (parity with the desktop Move tool,
+/// which drags an annotation within its slice); the slice cannot change.
+/// A `revised` lineage entry is appended (Stage 38, 38.5-a).
+pub fn move_annotation(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
+    let config = ctx.config;
+    let study = ctx.study(p)?;
+    let id = id_param(p)?;
+    own_annotation(study, id)?;
+    let key =
+        study.annotations.slice_of(id).ok_or_else(|| AgentError::not_found(format!("unknown annotation {id}")))?;
+    let plane = key.slice_axis().ok_or_else(|| AgentError::internal("annotation without a plane"))?;
+    let pts = points(study, p, "points")?;
+    let axis = plane.normal_axis();
+    if pts.iter().any(|q| q[axis].round() != f64::from(key.index)) {
+        return Err(AgentError::bad_request(format!(
+            "the points must lie on the annotation's own {} slice {}",
+            plane.label().to_lowercase(),
+            key.index + 1
+        ))
+        .hint("a move repositions an annotation on its slice; it cannot change the slice"));
+    }
+    let mm: Vec<Vec2> = pts.iter().map(|q| voxel_to_plane_mm(&study.volume, plane, *q)).collect();
+    let moved = {
+        let current =
+            study.annotations.get(id).ok_or_else(|| AgentError::not_found(format!("unknown annotation {id}")))?;
+        with_points(current, mm)?
+    };
+    *study.annotations.get_mut(id).ok_or_else(|| AgentError::internal("annotation vanished"))? = moved;
+    study.save_annotations(config)?;
+    super::lineage::record_annotation(
+        study,
+        config,
+        id,
+        ferrum_domain::lineage::LineageEvent::Revised,
+        super::lineage::agent_actor(p),
+    )?;
+    Ok(Output::new(json!({ "annotation": entry(study, id) })))
 }

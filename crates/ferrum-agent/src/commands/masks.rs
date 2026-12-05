@@ -137,7 +137,7 @@ pub fn shape(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
 }
 
 /// The part of `r` whose values are at least `min`, with its axes.
-fn solid_json(study: &Study, r: &MaskRegion, min: f64) -> Value {
+pub(crate) fn solid_json(study: &Study, r: &MaskRegion, min: f64) -> Value {
     let vol = &study.volume;
     let size = r.size();
     let mut mask = vec![0u8; r.bx.voxel_count()];
@@ -167,14 +167,10 @@ fn solid_json(study: &Study, r: &MaskRegion, min: f64) -> Value {
     })
 }
 
-/// `segment distance`: the smallest distance from a segment to the outer
-/// surface of another (its holes filled, so a lesion inside a lung is
-/// measured to the lung's border, not to the wall of its own hole), with
-/// the two closest voxels.
-pub fn distance(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
-    let study = ctx.study(p)?;
-    let a = segment_label(study, p, "segment")?;
-    let b = segment_label(study, p, "to")?;
+/// The closest surface points from segment `a` to segment `b` (its holes
+/// filled) and whether `a` lies within the filled `b`: the shared
+/// computation of `segment distance` and `annotate nodule`.
+pub(crate) fn surface_distance(study: &Study, a: u8, b: u8) -> Result<(analysis::Nearest, bool), AgentError> {
     if a == b {
         return Err(AgentError::bad_request("segment and to name the same segment"));
     }
@@ -185,8 +181,20 @@ pub fn distance(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
     let sp = study.volume.spacing();
     let near = analysis::distance_to_surface(&ra, &filled, sp)
         .ok_or_else(|| AgentError::internal(format!("segment {b} has no surface")))?;
-    let inside = analysis::is_within(&ra, &filled);
+    Ok((near, analysis::is_within(&ra, &filled)))
+}
+
+/// `segment distance`: the smallest distance from a segment to the outer
+/// surface of another (its holes filled, so a lesion inside a lung is
+/// measured to the lung's border, not to the wall of its own hole), with
+/// the two closest voxels.
+pub fn distance(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
+    let study = ctx.study(p)?;
+    let a = segment_label(study, p, "segment")?;
+    let b = segment_label(study, p, "to")?;
+    let (near, inside) = surface_distance(study, a, b)?;
     let vol = &study.volume;
+    let sp = vol.spacing();
     Ok(Output::new(json!({
         "segment": segment_json(study, a),
         "to": segment_json(study, b),
