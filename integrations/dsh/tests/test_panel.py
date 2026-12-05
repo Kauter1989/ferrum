@@ -335,3 +335,201 @@ def test_a_changed_revision_reaches_the_renderer_and_the_camera_stays_local():
     assert ".zoom(" not in sync, "the sync drives the camera zoom"
     assert "pushInput" not in sync, "the sync pushes inputs back (an echo loop)"
     assert "sendInput" not in sync, "the sync sends inputs back (an echo loop)"
+
+
+def _handler_source(text: str, name: str, deps: str) -> str:
+    """One useCallback handler's source, from its definition to its dependency list."""
+    start = text.index(f"const {name} = React.useCallback(")
+    end = text.index(deps, start)
+    return text[start:end]
+
+
+def test_the_window_level_controls_push_window_and_preset_and_drag():
+    """37.1-b: W/L sliders + presets + drag, a readout, and an idempotent sync.
+
+    The center/width sliders and the navigate-mode drag apply set_window locally
+    and push {window:{center,width}}; the preset select pushes {preset:name} and
+    applies the window the host answers with — the host owns the WindowPreset
+    values, and the wasm set_ct_preset is a 3D transfer-function preset (a
+    different thing that rejects full_range/brain), not a W/L one. windowRef is
+    kept in step so the live sync's diff-gate treats the echo as a no-op.
+    """
+    # covers 37.1-b
+    text = BUNDLE.read_text(encoding="utf-8")
+
+    # The sliders, the preset select and the readout exist.
+    assert '"aria-label": "Window center"' in text, "there is no window-center slider"
+    assert '"aria-label": "Window width"' in text, "there is no window-width slider"
+    assert '"aria-label": "Window readout"' in text, "there is no W/L readout"
+    assert '"aria-label": "Window preset"' in text, "there is no preset select"
+    # The host's five preset names are offered (docs/view-host.md §4.4).
+    for preset in ("full_range", "brain", "soft_tissue", "lung", "bone"):
+        assert f'"{preset}"' in text, f"the preset select does not offer {preset}"
+    # The slider range comes from the volume's value_range.
+    assert "dimsRef.current.range" in text, "the W/L range is not the volume's value_range"
+
+    # The person's window change applies locally and pushes {window}.
+    change = _handler_source(text, "changeWindow", "}, [applyWindow, pushInput]);")
+    assert "applyWindow(center, width)" in change, "the window is not applied locally"
+    assert "pushInput({ window: { center, width } })" in change, "the window change is not pushed"
+    apply = _handler_source(text, "applyWindow", "}, []);")
+    assert "view.set_window(center, w)" in apply, "the local renderer does not get the window"
+    assert "windowRef.current = { center, width: w }" in apply, (
+        "windowRef is not kept in step (the sync would fight the control)"
+    )
+    assert "setWin({ center, width: w })" in apply, "the readout does not follow the window"
+
+    # The preset pushes {preset} and applies the host's answered window.
+    preset = _handler_source(text, "applyPreset", "}, [sendInput, applyWindow]);")
+    assert "sendInput({ preset: name })" in preset, "the preset is not pushed to the host"
+    assert "applyWindow(st.window.center, st.window.width)" in preset, (
+        "the preset does not apply the window the host answered with"
+    )
+
+    # The drag: horizontal → width, vertical → center (window.rs `dragged` rule),
+    # applied per move and pushed once on release.
+    assert "wlDrag.center = wlDrag.center0 - fy * span" in text, "the drag does not move the center"
+    assert "wlDrag.width = Math.max(1e-3, wlDrag.width0 + fx * span)" in text, "the drag does not move the width"
+    assert "if (wlDrag.moved >= 4) changeWindow(wlDrag.center, wlDrag.width)" in text, (
+        "the drag does not push the final window on release"
+    )
+
+
+def test_the_segment_list_pushes_visibility_and_opacity_per_segment():
+    """37.1-e: a per-segment list from the host's segments.items.
+
+    Each row shows the colour, name, a visibility toggle, an opacity slider and
+    the voxel/ml readout; a change applies set_segment locally, keeps the sync's
+    segment signature equal to the host's next items, and pushes
+    {segment:{label,visible,opacity}}. Rename/confirm/reject/history and
+    selected_segment mirroring are a later PR (host-decisions 16.7).
+    """
+    # covers 37.1-e
+    text = BUNDLE.read_text(encoding="utf-8")
+
+    assert '"aria-label": "Segment list"' in text, "there is no per-segment list"
+    assert "segments.map((seg) =>" in text, "the list does not walk the host segments"
+    assert "segColor(seg.color)" in text, "the colour swatch is not drawn from the host colour"
+    assert "segVoxelsMl(seg," in text, "the voxel/ml readout is missing"
+    assert '"aria-label": "Toggle segment " + seg.label' in text, "there is no visibility toggle"
+    assert '"aria-label": "Segment " + seg.label + " opacity"' in text, "there is no opacity slider"
+
+    change = _handler_source(text, "changeSegment", "}, [pushInput]);")
+    assert "view.set_segment(" in change, "the segment change is not applied locally"
+    assert "pushInput({ segment: { label, visible, opacity } })" in change, (
+        "the segment change is not pushed as {segment:{label,visible,opacity}}"
+    )
+    # The signature is kept equal to the host's next items so the echo is a no-op.
+    assert "segmentsSigRef.current = JSON.stringify(items)" in change, (
+        "the segment signature is not kept in step (the sync would re-apply)"
+    )
+    assert "segmentsRef.current = items" in change
+    assert "setSegments(items)" in change
+
+    # The list mirrors the host state in the sync (36.1-b) as well.
+    sync = _sync_source(text)
+    assert "setSegments(items)" in sync, "the sync does not refresh the segment list"
+    assert "segmentsRef.current = items" in sync, "the sync does not keep the segment ref in step"
+
+
+def test_the_probe_readout_pushes_probe_and_displays_the_host_value():
+    """37.1-d: a navigate click reads the voxel under it through the host.
+
+    The panel sends {probe:{x,y}} in the host's frame-pixel convention (§5) and
+    displays state.probe (value + unit); it computes no pick itself. 2D uses the
+    native axial pixel (the same map as draw); MPR maps the click through the
+    quarter geometry; the readout follows the polled state too.
+    """
+    # covers 37.1-d
+    text = BUNDLE.read_text(encoding="utf-8")
+
+    probe = _handler_source(text, "pushProbe", "}, [sendInput, applyProbe]);")
+    assert "sendInput({ probe: { x, y } })" in probe, "the probe is not pushed to the host"
+    assert 'if (toolRef.current !== "navigate") return' in probe, "the probe is not gated to navigate mode"
+    assert "mprProbePixel(e.clientX, e.clientY, rect, info.dims)" in probe, "the MPR click is not mapped"
+    assert "applyProbe(st.probe)" in probe, "the host's answered probe is not displayed"
+    # The readout displays the host's value + unit.
+    assert '"aria-label": "Probe readout"' in text, "there is no probe readout"
+    assert "probe.value.toFixed(1)" in text, "the probe value is not displayed"
+    assert "probe.unit" in text, "the probe unit is not displayed"
+    # The polled state drives the readout too (36.1-b).
+    sync = _sync_source(text)
+    assert "const probeDoc = st.probe || null" in sync, "the sync does not read state.probe"
+    assert "setProbe(probeDoc)" in sync, "the sync does not refresh the probe readout"
+    # The MPR mapping reproduces the host's published composite geometry.
+    assert "function mprProbePixel(" in text, "there is no MPR probe mapping"
+    assert (
+        "hostRects = { axial: [0, 0, 256, 256], coronal: [0, 256, 256, 512], sagittal: [256, 256, 512, 512] }" in text
+    ), "the host composite quarters are not the documented ones"
+
+
+def test_the_mpr_slice_sliders_push_plane_then_slice_and_apply_set_slice():
+    """37.1-a: three slice sliders in MPR, one per plane.
+
+    Each applies set_slice(plane,index) locally and pushes {plane} then {slice}
+    — the host takes exactly one key per input (state.rs parse_input), so the
+    pair goes in order like commitDraw. The range is the plane's slice count;
+    sliceRef/planeRef and the per-plane state stay in step so the sync's echo is
+    a no-op. The 2D wheel keeps scrolling the axial slice.
+    """
+    # covers 37.1-a
+    text = BUNDLE.read_text(encoding="utf-8")
+
+    assert '["axial", "coronal", "sagittal"].map((plane) =>' in text, "the three plane sliders are missing"
+    assert '"aria-label": plane + " slice"' in text, "the slice sliders are not labelled per plane"
+    assert "planeCount(plane, dimsRef.current ? dimsRef.current.dims : [1, 1, 1])" in text, (
+        "the slider range is not the plane's slice count"
+    )
+
+    change = _handler_source(text, "changeSlice", "}, [sendInput]);")
+    assert "view.set_slice(plane, index)" in change, "the slider does not apply set_slice(plane,index)"
+    assert change.index("sendInput({ plane })") < change.index("sendInput({ slice: index })"), (
+        "the plane must reach the host before the slice (one key per input)"
+    )
+    assert "planeRef.current = plane" in change, "planeRef is not kept in step"
+    assert "sliceRef.current = index" in change, "sliceRef is not kept in step"
+    assert "slicesRef.current = Object.assign({}, slicesRef.current, { [plane]: index })" in change
+    assert "setSlices(slicesRef.current)" in change, "the slider readout does not follow"
+
+    # The sync keeps the per-plane slider in step with the host's active plane.
+    sync = _sync_source(text)
+    assert "slicesRef.current = Object.assign({}, slicesRef.current, { [st.plane]: st.slice_index })" in sync, (
+        "the sync does not refresh the per-plane slice state"
+    )
+    assert "setSlices(slicesRef.current)" in sync
+
+    # The 2D wheel keeps its scroll and feeds the axial slider.
+    wheel = text[text.index("const onWheel") :]
+    wheel = wheel[: wheel.index("canvas.addEventListener")]
+    assert 'view.set_slice("axial", sliceRef.current)' in wheel, "the 2D wheel no longer scrolls the axial slice"
+    assert "pushInput({ slice: sliceRef.current })" in wheel, "the 2D wheel no longer pushes the slice"
+    assert "slicesRef.current = Object.assign({}, slicesRef.current, { axial: sliceRef.current })" in wheel, (
+        "the 2D wheel does not keep the axial slider in step"
+    )
+
+
+def test_the_controls_are_never_disabled_while_the_agent_works():
+    """37.1-g: the control surface stays active; the person's next input wins.
+
+    No control row carries a `disabled` prop or an agent-busy/locked gate. The
+    person's change is applied locally and pushed; the live sync's diff-gates
+    make the echo a no-op (28.2-a), so the controls never fight the agent.
+    """
+    # covers 37.1-g
+    text = BUNDLE.read_text(encoding="utf-8")
+
+    # The control-surface JSX, from the W/L row to the segment list.
+    start = text.index("// Window/Level (37.1-b)")
+    end = text.index("// The measured values as text")
+    controls = text[start:end]
+    assert '"aria-label": "Window center"' in controls
+    assert '"aria-label": "Segment list"' in controls
+    assert '"aria-label": plane + " slice"' in controls
+    # The JSX prop form (`disabled:`), not the word in a comment: no control row
+    # may carry a disabled prop. Adding `disabled: <anything>` fails this.
+    assert "disabled:" not in controls, (
+        "a control is disabled (37.1-g: controls are never disabled while the agent works)"
+    )
+    # No agent-busy/locked flag gates the controls anywhere in the bundle.
+    for flag in ("agentBusy", "agentWorking", "locked", "busy"):
+        assert flag not in text, f"the panel gates controls on {flag}"

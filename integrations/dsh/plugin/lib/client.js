@@ -64,7 +64,18 @@ window.__ModuleLoader__.load({
 			error: { fontSize: "12px", color: "#d92d20", whiteSpace: "pre-wrap" },
 			tfRow: { display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" },
 			tfCanvas: { width: "280px", height: "130px", borderRadius: "8px", border: "1px solid var(--dsh-border, #d0d5dd)", cursor: "crosshair", touchAction: "none" },
-			tfSide: { display: "flex", flexDirection: "column", gap: "6px", alignItems: "flex-start" }
+			tfSide: { display: "flex", flexDirection: "column", gap: "6px", alignItems: "flex-start" },
+			// Stage 37 control surface (37.1-b/d/e/a): the person-facing rows.
+			// They reuse the toolbar/select/option/button styles so the native
+			// drop-downs keep their explicit colours (L35).
+			controlLabel: { fontSize: "12px", opacity: 0.8, flex: "0 0 auto" },
+			slider: { flex: "1 1 110px", minWidth: "70px", accentColor: "#4fb3d9" },
+			readout: { font: "12px ui-monospace, monospace", opacity: 0.85, flex: "0 0 auto" },
+			segList: { display: "flex", flexDirection: "column", gap: "4px", maxHeight: "168px", overflowY: "auto", padding: "2px 0" },
+			segRow: { display: "flex", alignItems: "center", gap: "8px", fontSize: "12px" },
+			swatch: { width: "12px", height: "12px", borderRadius: "3px", border: "1px solid var(--dsh-border, #d0d5dd)", flex: "0 0 auto" },
+			segName: { flex: "1 1 auto", minWidth: "60px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+			segMeta: { font: "11px ui-monospace, monospace", opacity: 0.7, flex: "0 0 auto" }
 		};
 
 		function storage() {
@@ -388,6 +399,100 @@ window.__ModuleLoader__.load({
 			}
 		}
 
+		/** In-plane `(width, height)` voxel shape of a plane (domain `plane_dims`). */
+		function planeDims(plane, dims) {
+			if (plane === "coronal") return [dims[0], dims[2]];
+			if (plane === "sagittal") return [dims[1], dims[2]];
+			return [dims[0], dims[1]]; // axial
+		}
+
+		/** Slice count of a plane: the extent along its normal (domain `slice_count`). */
+		function planeCount(plane, dims) {
+			if (plane === "coronal") return dims[1];
+			if (plane === "sagittal") return dims[0];
+			return dims[2]; // axial
+		}
+
+		/** A segment's host colour `[r,g,b]` as a CSS rgb string (37.1-e). */
+		function segColor(color) {
+			const c = color || [230, 85, 75];
+			return "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")";
+		}
+
+		/**
+		 * A segment's size readout (37.1-e): the host's voxel count and its
+		 * millilitres — a display unit conversion of that count through the grid
+		 * spacing. The panel measures nothing; the host's radiomics owns metrics.
+		 */
+		function segVoxelsMl(seg, spacing) {
+			const voxels = seg.voxels != null ? seg.voxels : 0;
+			const s = spacing || [1, 1, 1];
+			const ml = voxels * s[0] * s[1] * s[2] / 1000;
+			return voxels + " vox · " + ml.toFixed(2) + " ml";
+		}
+
+		/**
+		 * Maps a click on the panel's MPR canvas to the **host composite pixel**
+		 * the `{probe:{x,y}}` input expects (37.1-d, docs/view-host.md §5).
+		 *
+		 * The panel and the host draw MPR with different quarter orders and fits,
+		 * so the click is resolved in two steps, each reproducing its own side's
+		 * published geometry (no image formation — pointer mapping only, like the
+		 * measurement overlay's linear map):
+		 *  1. the panel's wasm layout (`crates/ferrum-wasm/src/layout.rs`): axial
+		 *     top-left, coronal top-right, sagittal bottom-left, 3D bottom-right;
+		 *     each slice aspect-fitted and centred in its quarter (`layout::fit`).
+		 *     A click outside the fitted image (letterbox) or on the 3D quarter
+		 *     yields null — the 3D camera is panel-local until 37.2-c.
+		 *  2. the host composite (`crates/ferrum-view/src/frame.rs` `mpr_quarters`
+		 *     + `fit_rect`): 512×512, axial top-left, 3D top-right, coronal
+		 *     bottom-left, sagittal bottom-right, integer-scale fit. The native
+		 *     pixel is placed at the centre of its span and the host's integer
+		 *     inverse (`(p − image_rect.min) × native / image_rect.size`) reads
+		 *     that voxel — except when the plane is larger than the 256-px
+		 *     quarter and `fit_rect` crops (scale 1, e.g. a 512×512 CT axial):
+		 *     the inverse is then many-to-one and resolves only even native
+		 *     indices, so the readout can land on a neighbour voxel (≤1). That
+		 *     bound is inherent to the host's integer crop, not a panel math
+		 *     error; the value and voxel shown stay internally consistent. The
+		 *     quadrant-order parity itself is 37.2-b (deferred).
+		 */
+		function mprProbePixel(clientX, clientY, rect, dims) {
+			const cw = rect.width, ch = rect.height;
+			const px = clientX - rect.left, py = clientY - rect.top;
+			const col = px < cw / 2 ? 0 : 1, row = py < ch / 2 ? 0 : 1;
+			// The panel's slice quarters: [plane, col, row]; the 3D quarter is absent.
+			const hit = [["axial", 0, 0], ["coronal", 1, 0], ["sagittal", 0, 1]]
+				.find((q) => q[1] === col && q[2] === row);
+			if (!hit) return null;
+			const plane = hit[0];
+			const pd = planeDims(plane, dims);
+			// 1. The panel's aspect fit (layout::fit), in CSS pixels.
+			const bw = cw / 2, bh = ch / 2, qx = col * bw, qy = row * bh;
+			const aspect = pd[0] / Math.max(1, pd[1]);
+			const w = bw / Math.max(1, bh) > aspect ? bh * aspect : bw;
+			const h = bw / Math.max(1, bh) > aspect ? bh : bw / Math.max(1e-3, aspect);
+			const ix = qx + (bw - w) / 2, iy = qy + (bh - h) / 2;
+			if (px < ix || px > ix + w || py < iy || py > iy + h) return null;
+			const nx = Math.max(0, Math.min(pd[0] - 1, Math.floor((px - ix) * pd[0] / Math.max(1e-3, w))));
+			const ny = Math.max(0, Math.min(pd[1] - 1, Math.floor((py - iy) * pd[1] / Math.max(1e-3, h))));
+			// 2. The host's integer-scale fit (frame.rs fit_rect) into its quarter.
+			const hostRects = { axial: [0, 0, 256, 256], coronal: [0, 256, 256, 512], sagittal: [256, 256, 512, 512] };
+			const hr = hostRects[plane];
+			const hbw = hr[2] - hr[0], hbh = hr[3] - hr[1];
+			const scale = Math.max(1, Math.min(Math.floor(hbw / pd[0]), Math.floor(hbh / pd[1])));
+			const hw = pd[0] * scale, hh = pd[1] * scale;
+			const hix = hr[0] + Math.floor(Math.max(0, hbw - hw) / 2);
+			const hiy = hr[1] + Math.floor(Math.max(0, hbh - hh) / 2);
+			const hisw = Math.min(hw, hbw), hish = Math.min(hh, hbh);
+			const hx = hix + Math.floor((nx + 0.5) * hisw / pd[0]);
+			const hy = hiy + Math.floor((ny + 0.5) * hish / pd[1]);
+			return {
+				x: Math.max(hix, Math.min(hix + hisw - 1, hx)),
+				y: Math.max(hiy, Math.min(hiy + hish - 1, hy))
+			};
+		}
+
 		/** The panel: address and token, a mode bar, and the live canvas. */
 		function FerrumPage() {
 			const [origin, setOrigin] = React.useState(read(KEY_ORIGIN, DEFAULT_ORIGIN));
@@ -423,6 +528,22 @@ window.__ModuleLoader__.load({
 			const [overlayStyle, setOverlayStyle] = React.useState("fill_outline");
 			const [overlayFill, setOverlayFill] = React.useState(0.5);
 			const overlayRef = React.useRef({ shown: false, fill: 0.5, style: "fill_outline" });
+
+			// Stage 37 control surface (37.1-b/d/e/a). These mirror the host state
+			// for the person-facing controls and are kept in step with the live
+			// sync's diff-gate refs, so the echo of a pushed input is a no-op and
+			// the person's next input wins (28.2-a). The controls are NEVER
+			// disabled while the agent works (37.1-g).
+			const [win, setWin] = React.useState({ center: 0, width: 1 });
+			const [segments, setSegments] = React.useState([]);
+			const segmentsRef = React.useRef([]);
+			const [probe, setProbe] = React.useState(null);
+			const probeRef = React.useRef(null);
+			const [slices, setSlices] = React.useState({ axial: 0, coronal: 0, sagittal: 0 });
+			const slicesRef = React.useRef({ axial: 0, coronal: 0, sagittal: 0 });
+			// The host's last component: the probe coordinate convention follows it
+			// (§5), so a probe is pushed only when the panel's mode matches it.
+			const hostComponentRef = React.useRef("mpr");
 
 			// Measurements (29.2-c): the tool machine stays in the host. The
 			// panel collects slice pixels, sends a `draw` input and displays the
@@ -603,6 +724,9 @@ window.__ModuleLoader__.load({
 						}
 					}
 					segmentsSigRef.current = sig;
+					// The per-segment list mirrors the host items (37.1-e).
+					segmentsRef.current = items;
+					setSegments(items);
 				}
 				const ov = st.overlays || {};
 				const shown = ov.segments_shown !== false && items.length > 0;
@@ -625,6 +749,7 @@ window.__ModuleLoader__.load({
 						/* an unknown component keeps the current mode (F1) */
 					}
 				}
+				if (typeof st.component === "string") hostComponentRef.current = st.component;
 				if (
 					typeof st.plane === "string" && typeof st.slice_index === "number" &&
 					(st.plane !== planeRef.current || st.slice_index !== sliceRef.current)
@@ -633,6 +758,9 @@ window.__ModuleLoader__.load({
 						view.set_slice(st.plane, st.slice_index);
 						planeRef.current = st.plane;
 						sliceRef.current = st.slice_index;
+						// The per-plane slider follows the host's active plane (37.1-a).
+						slicesRef.current = Object.assign({}, slicesRef.current, { [st.plane]: st.slice_index });
+						setSlices(slicesRef.current);
 					} catch (sliceErr) {
 						/* an unknown plane or index keeps the shown slice */
 					}
@@ -646,9 +774,17 @@ window.__ModuleLoader__.load({
 					try {
 						view.set_window(win.center, win.width);
 						windowRef.current = { center: win.center, width: win.width };
+						setWin({ center: win.center, width: win.width });
 					} catch (winErr) {
 						/* the module keeps its window on a bad value */
 					}
+				}
+				// The probe readout follows the host's last picked voxel (37.1-d).
+				const probeDoc = st.probe || null;
+				const probeSig = JSON.stringify(probeDoc);
+				if (probeSig !== probeRef.current) {
+					probeRef.current = probeSig;
+					setProbe(probeDoc);
 				}
 				// The revision is committed only after the state reached the
 				// renderer, so a failed apply is retried on the next tick instead
@@ -722,9 +858,20 @@ window.__ModuleLoader__.load({
 					view.set_volume(new Uint32Array(header.dims), new Float32Array(header.spacing_mm), voxels);
 					view.set_window(header.value_range[0], header.value_range[1]);
 					windowRef.current = { center: header.value_range[0], width: header.value_range[1] };
+					setWin({ center: header.value_range[0], width: header.value_range[1] });
 					// The measurement overlay maps the host's millimetre points and
-					// the draft's pixels through the grid it was loaded with.
-					dimsRef.current = { dims: header.dims, spacing: header.spacing_mm };
+					// the draft's pixels through the grid it was loaded with; the
+					// W/L sliders and drag scale by the value range (37.1-b).
+					dimsRef.current = { dims: header.dims, spacing: header.spacing_mm, range: header.value_range };
+					// The per-plane slice sliders start at the volume's mid-plane,
+					// the wasm renderer's own default (set_volume sets slices to
+					// dims/2); the host's active plane/slice is applied from st below.
+					slicesRef.current = {
+						axial: Math.floor(header.dims[2] / 2),
+						coronal: Math.floor(header.dims[1] / 2),
+						sagittal: Math.floor(header.dims[0] / 2)
+					};
+					setSlices(slicesRef.current);
 					// A CT is shown with the desktop's own preset: `tissue` has its
 					// own palette, so the transfer-function mode is the one that
 					// follows `set_ct_preset`.
@@ -771,6 +918,31 @@ window.__ModuleLoader__.load({
 						setOverlayShown(shown);
 						setOverlayStyle(style);
 						setOverlayFill(fillOpacity);
+						// The control surface starts from the host state (37.1): the
+						// segment list, the window, the active plane/slice and the
+						// probe readout, so the sliders show the host's truth before
+						// the first poll (which is rev-gated and would skip them).
+						segmentsRef.current = items;
+						setSegments(items);
+						if (typeof st.component === "string") hostComponentRef.current = st.component;
+						if (st.window && typeof st.window.center === "number" && typeof st.window.width === "number") {
+							view.set_window(st.window.center, st.window.width);
+							windowRef.current = { center: st.window.center, width: st.window.width };
+							setWin({ center: st.window.center, width: st.window.width });
+						}
+						if (typeof st.plane === "string" && typeof st.slice_index === "number") {
+							try {
+								view.set_slice(st.plane, st.slice_index);
+								planeRef.current = st.plane;
+								sliceRef.current = st.slice_index;
+								slicesRef.current = Object.assign({}, slicesRef.current, { [st.plane]: st.slice_index });
+								setSlices(slicesRef.current);
+							} catch (planeErr) {
+								/* an unknown plane keeps the mid-plane default */
+							}
+						}
+						probeRef.current = JSON.stringify(st.probe || null);
+						setProbe(st.probe || null);
 						// Baseline the grid hash and the segment signature so the
 						// first poll does not re-upload what connect just applied
 						// (36.1-b). If this or the labels failed, the refs stay
@@ -857,7 +1029,10 @@ window.__ModuleLoader__.load({
 			 */
 			const commitDraw = React.useCallback(async (toolName, points) => {
 				await sendInput({ plane: "axial" });
-				await sendInput({ slice: sliceRef.current });
+				// The 2D view shows the axial slice: measure on the panel's axial
+				// index, not the host's last active plane (which an MPR slider may
+				// have moved to coronal/sagittal).
+				await sendInput({ slice: slicesRef.current.axial });
 				await sendInput({ draw: { tool: toolName, points } });
 				draftRef.current = null;
 				await fetchAnnotations();
@@ -877,12 +1052,143 @@ window.__ModuleLoader__.load({
 				];
 			};
 
-			// Pointer and wheel drive the 3D camera, the axial slice, or a
-			// measurement draft when a tool is active in the 2D view.
+			/**
+			 * Apply a window locally without pushing (37.1-b): the renderer, the
+			 * diff-gate ref and the readout move together. The host push is a
+			 * separate step (changeWindow), so a drag can apply per move and push
+			 * once on release — no push means no rev bump, so the live sync skips
+			 * and cannot fight the drag.
+			 */
+			const applyWindow = React.useCallback((center, width) => {
+				const w = Math.max(1e-3, width);
+				windowRef.current = { center, width: w };
+				setWin({ center, width: w });
+				const view = viewRef.current;
+				if (view) {
+					try { view.set_window(center, w); } catch (e) { /* the module keeps its window */ }
+				}
+			}, []);
+
+			/** A person's window change: apply locally and push {window} (37.1-b). */
+			const changeWindow = React.useCallback((center, width) => {
+				width = Math.max(1e-3, width);
+				applyWindow(center, width);
+				pushInput({ window: { center, width } });
+			}, [applyWindow, pushInput]);
+
+			/**
+			 * A window preset (37.1-b): the host owns the preset values
+			 * (WindowPreset), so the panel pushes {preset} and applies the window
+			 * the host answers with — it recomputes nothing. The wasm
+			 * `set_ct_preset` is a 3D transfer-function preset (a different thing
+			 * that rejects full_range/brain), so the local apply goes through
+			 * `set_window`, keeping windowRef in step for the sync's diff-gate.
+			 */
+			const applyPreset = React.useCallback((name) => {
+				sendInput({ preset: name }).then((st) => {
+					if (st && st.window && typeof st.window.center === "number" && typeof st.window.width === "number") {
+						applyWindow(st.window.center, st.window.width);
+					}
+				});
+			}, [sendInput, applyWindow]);
+
+			/**
+			 * A per-segment visibility/opacity change (37.1-e): apply locally with
+			 * set_segment, keep the list and the sync signature in step, and push
+			 * {segment:{label,visible,opacity}}. Rename/confirm/reject/history and
+			 * selected_segment mirroring are a later PR (host-decisions 16.7).
+			 */
+			const changeSegment = React.useCallback((label, patch) => {
+				const items = segmentsRef.current.map((s) => (s.label === label ? Object.assign({}, s, patch) : s));
+				const seg = items.find((s) => s.label === label);
+				if (!seg) return;
+				const visible = seg.visible !== false;
+				const opacity = seg.opacity != null ? seg.opacity : 0.5;
+				segmentsRef.current = items;
+				setSegments(items);
+				// Keep the sync's signature equal to the host's next items, so the
+				// echo of this push is a no-op (36.1-b).
+				segmentsSigRef.current = JSON.stringify(items);
+				const view = viewRef.current;
+				if (view) {
+					try {
+						view.set_segment(seg.label, seg.name || "Segment " + seg.label, new Uint8Array(seg.color || [230, 85, 75]), visible, opacity);
+					} catch (e) { /* an empty segment is skipped, as in the sync */ }
+				}
+				pushInput({ segment: { label, visible, opacity } });
+			}, [pushInput]);
+
+			/**
+			 * An MPR slice slider (37.1-a): apply set_slice(plane,index) locally,
+			 * keep the per-plane refs/state and the active-plane baseline in step,
+			 * then push the plane and the slice. The host takes exactly one key per
+			 * input (state.rs parse_input rejects a combined object), so the pair
+			 * goes in order like commitDraw; pushing the plane makes it the host's
+			 * active plane — the one its MPR scrolls.
+			 */
+			const changeSlice = React.useCallback(async (plane, index) => {
+				const info = dimsRef.current;
+				const count = info ? planeCount(plane, info.dims) : 0;
+				index = Math.max(0, Math.min(Math.max(0, count - 1), index));
+				slicesRef.current = Object.assign({}, slicesRef.current, { [plane]: index });
+				setSlices(slicesRef.current);
+				planeRef.current = plane;
+				sliceRef.current = index;
+				const view = viewRef.current;
+				if (view) {
+					try { view.set_slice(plane, index); } catch (e) { /* the volume may not be loaded */ }
+				}
+				await sendInput({ plane });
+				await sendInput({ slice: index });
+			}, [sendInput]);
+
+			/** The probe readout (37.1-d): value + unit from the host's state.probe. */
+			const applyProbe = React.useCallback((doc) => {
+				probeRef.current = JSON.stringify(doc || null);
+				setProbe(doc || null);
+			}, []);
+
+			/**
+			 * A navigate-mode click reads the voxel under it (37.1-d): the panel
+			 * sends {probe:{x,y}} in the host's frame-pixel convention (§5) and
+			 * displays the value the host computes — no wasm pick. 2D uses the
+			 * native axial pixel (the same map as draw); MPR maps the click through
+			 * the quarter geometry (mprProbePixel); 3D is skipped (its camera is
+			 * panel-local until 37.2-c). Pushed only when the panel's mode matches
+			 * the host's component, so the coordinate convention agrees.
+			 */
+			const pushProbe = React.useCallback((e) => {
+				const canvas = canvasRef.current;
+				const info = dimsRef.current;
+				if (!canvas || !info) return;
+				if (toolRef.current !== "navigate") return;
+				if (modeRef.current !== hostComponentRef.current) return;
+				const rect = canvas.getBoundingClientRect();
+				let pixel = null;
+				if (modeRef.current === "slice") {
+					// The 2D view is the axial slice (wasm Slice2d is hardcoded axial);
+					// the host probes its active plane, so push only when that is axial.
+					if (planeRef.current !== "axial") return;
+					const px = slicePixelAt(e);
+					if (px) pixel = { x: px[0], y: px[1] };
+				} else if (modeRef.current === "mpr") {
+					pixel = mprProbePixel(e.clientX, e.clientY, rect, info.dims);
+				}
+				if (!pixel) return;
+				const x = pixel.x, y = pixel.y;
+				sendInput({ probe: { x, y } }).then((st) => {
+					if (st && st.probe) applyProbe(st.probe);
+				});
+			}, [sendInput, applyProbe]);
+
+			// Pointer and wheel drive the 3D camera, the axial slice, a W/L drag
+			// (2D navigate), a probe click (navigate), or a measurement draft when
+			// a tool is active in the 2D view.
 			React.useEffect(() => {
 				const canvas = canvasRef.current;
 				if (!canvas) return undefined;
 				let dragging = null;
+				let wlDrag = null;
 				const spacing = () => (dimsRef.current ? dimsRef.current.spacing : [1, 1, 1]);
 				const onDown = (e) => {
 					const toolName = toolRef.current;
@@ -914,7 +1220,19 @@ window.__ModuleLoader__.load({
 						return;
 					}
 					canvas.setPointerCapture(e.pointerId);
-					dragging = { x: e.clientX, y: e.clientY };
+					if (modeRef.current === "slice" && toolName === "navigate" && windowRef.current && dimsRef.current) {
+						// W/L drag on the 2D image in navigate mode (37.1-b), the
+						// desktop WindowLevel rule: horizontal → width, vertical →
+						// center. MPR/3D keep their orbit drag (per-quarter W/L is
+						// 37.2-a); the sliders and presets work in every mode.
+						wlDrag = {
+							x0: e.clientX, y0: e.clientY, moved: 0,
+							center0: windowRef.current.center, width0: windowRef.current.width,
+							center: windowRef.current.center, width: windowRef.current.width
+						};
+					} else {
+						dragging = { x: e.clientX, y: e.clientY, moved: 0 };
+					}
 					canvas.style.cursor = "grabbing";
 				};
 				const onMove = (e) => {
@@ -924,12 +1242,29 @@ window.__ModuleLoader__.load({
 						if (px) draft.hover = px;
 						return;
 					}
-					const view = viewRef.current;
-					if (!dragging || !view) return;
+					if (wlDrag) {
+						const rect = canvas.getBoundingClientRect();
+						const info = dimsRef.current;
+						const span = info && info.range ? info.range[1] - info.range[0] : 1;
+						const fx = (e.clientX - wlDrag.x0) / Math.max(1, rect.width);
+						const fy = (e.clientY - wlDrag.y0) / Math.max(1, rect.height);
+						wlDrag.moved = Math.abs(e.clientX - wlDrag.x0) + Math.abs(e.clientY - wlDrag.y0);
+						// window.rs `dragged`: center -= dy*span, width += dx*span,
+						// dx/dy fractions of the viewport. Applied locally per move;
+						// the host push happens once on release (no rev churn).
+						wlDrag.center = wlDrag.center0 - fy * span;
+						wlDrag.width = Math.max(1e-3, wlDrag.width0 + fx * span);
+						applyWindow(wlDrag.center, wlDrag.width);
+						return;
+					}
+					if (!dragging) return;
 					const dx = e.clientX - dragging.x;
 					const dy = e.clientY - dragging.y;
-					dragging = { x: e.clientX, y: e.clientY };
-					if (modeRef.current !== "slice") view.orbit(dx * 0.01, dy * 0.01);
+					dragging.x = e.clientX;
+					dragging.y = e.clientY;
+					dragging.moved += Math.abs(dx) + Math.abs(dy);
+					const view = viewRef.current;
+					if (modeRef.current !== "slice" && view) view.orbit(dx * 0.01, dy * 0.01);
 				};
 				const onUp = (e) => {
 					const draft = draftRef.current;
@@ -946,6 +1281,19 @@ window.__ModuleLoader__.load({
 						canvas.style.cursor = "crosshair";
 						return;
 					}
+					if (wlDrag) {
+						// A drag windows/levels and pushes the final window; a plain
+						// click (under 4 px of travel) probes the voxel (37.1-b/d).
+						if (wlDrag.moved >= 4) changeWindow(wlDrag.center, wlDrag.width);
+						else pushProbe(e);
+						wlDrag = null;
+						dragging = null;
+						canvas.style.cursor = "grab";
+						return;
+					}
+					// A navigate click in MPR probes through the quarter mapping; a
+					// drag orbited the 3D camera and probes nothing.
+					if (dragging && dragging.moved < 4) pushProbe(e);
 					dragging = null;
 					canvas.style.cursor = toolRef.current !== "navigate" && modeRef.current === "slice" ? "crosshair" : "grab";
 				};
@@ -970,6 +1318,9 @@ window.__ModuleLoader__.load({
 					const info = dimsRef.current;
 					const max = info ? info.dims[2] - 1 : 4096;
 					sliceRef.current = Math.max(0, Math.min(max, sliceRef.current + (e.deltaY > 0 ? 1 : -1)));
+					// Keep the axial slider/readout in step with the 2D wheel (37.1-a).
+					slicesRef.current = Object.assign({}, slicesRef.current, { axial: sliceRef.current });
+					setSlices(slicesRef.current);
 					try {
 						view.set_slice("axial", sliceRef.current);
 					} catch (err) {
@@ -992,7 +1343,7 @@ window.__ModuleLoader__.load({
 					canvas.removeEventListener("contextmenu", onContextMenu);
 					canvas.removeEventListener("wheel", onWheel);
 				};
-			}, [commitDraw, pushInput]);
+			}, [commitDraw, pushInput, applyWindow, changeWindow, pushProbe]);
 
 			// The mode bar drives the renderer's layout.
 			React.useEffect(() => {
@@ -1038,6 +1389,10 @@ window.__ModuleLoader__.load({
 
 			const button = (label, on, onClick) =>
 				h("button", { type: "button", style: on ? Object.assign({}, styles.button, styles.buttonOn) : styles.button, onClick }, label);
+
+			// The W/L slider range comes from the volume's value_range (37.1-b).
+			const wlRange = dimsRef.current && dimsRef.current.range ? dimsRef.current.range : [0, 1];
+			const wlStep = Math.max(0.001, (wlRange[1] - wlRange[0]) / 1000);
 
 			return h(
 				"div",
@@ -1093,6 +1448,64 @@ window.__ModuleLoader__.load({
 						onChange: (e) => changeOverlay({ fill: parseFloat(e.target.value) })
 					})
 				),
+				// Window/Level (37.1-b): the host's preset names, a center and a
+				// width slider over the value range, and a readout. Active in every
+				// mode and never disabled while the agent works (37.1-g): the
+				// person's next input wins (28.2-a). Drag on the 2D image in
+				// navigate mode windows/levels too (the pointer effect below).
+				h(
+					"div",
+					{ style: styles.toolbar },
+					h("span", { style: styles.controlLabel }, "W/L"),
+					h(
+						"select",
+						{
+							style: styles.select, value: "", "aria-label": "Window preset",
+							onChange: (e) => { if (e.target.value) applyPreset(e.target.value); }
+						},
+						[h("option", { key: "", value: "", style: styles.option }, "preset…")].concat(
+							["full_range", "brain", "soft_tissue", "lung", "bone"].map((p) =>
+								h("option", { key: p, value: p, style: styles.option }, p)
+							)
+						)
+					),
+					h("span", { style: styles.controlLabel }, "center"),
+					h("input", {
+						type: "range", style: styles.slider, min: wlRange[0], max: wlRange[1], step: wlStep,
+						value: win.center, "aria-label": "Window center",
+						onChange: (e) => changeWindow(parseFloat(e.target.value), win.width)
+					}),
+					h("span", { style: styles.controlLabel }, "width"),
+					h("input", {
+						type: "range", style: styles.slider, min: 1, max: Math.max(1, wlRange[1] - wlRange[0]), step: wlStep,
+						value: win.width, "aria-label": "Window width",
+						onChange: (e) => changeWindow(win.center, parseFloat(e.target.value))
+					}),
+					h("span", { style: styles.readout, "aria-label": "Window readout" },
+						"C " + Math.round(win.center) + " / W " + Math.round(win.width))
+				),
+				// MPR slice sliders (37.1-a): one per plane, the range is the
+				// plane's slice count (axial=dims[2], coronal=dims[1],
+				// sagittal=dims[0]). Each pushes {plane} then {slice} and applies
+				// set_slice(plane,index) locally. The 2D wheel keeps scrolling.
+				mode === "mpr"
+					? h(
+							"div",
+							{ style: styles.toolbar },
+							["axial", "coronal", "sagittal"].map((plane) =>
+								h("div", { key: plane, style: { display: "flex", alignItems: "center", gap: "6px", flex: "1 1 160px" } },
+									h("span", { style: styles.controlLabel }, plane),
+									h("input", {
+										type: "range", style: styles.slider, min: 0, step: 1,
+										max: Math.max(0, planeCount(plane, dimsRef.current ? dimsRef.current.dims : [1, 1, 1]) - 1),
+										value: slices[plane], "aria-label": plane + " slice",
+										onChange: (e) => changeSlice(plane, parseInt(e.target.value, 10))
+									}),
+									h("span", { style: styles.readout }, String(slices[plane]))
+								)
+							)
+						)
+					: null,
 				h(
 					"div",
 					{ style: styles.stage },
@@ -1112,6 +1525,45 @@ window.__ModuleLoader__.load({
 							)
 						: null
 				),
+				// Probe readout (37.1-d): the value + unit the host computed for the
+				// last picked voxel (state.probe). A navigate click on the image
+				// sends {probe:{x,y}}; the host computes, the panel only displays.
+				probe
+					? h("div", { style: styles.note, "aria-label": "Probe readout" },
+						"probe: " + (probe.value != null ? probe.value.toFixed(1) : "–") + " " + (probe.unit || "") +
+						(probe.voxel ? " @ (" + probe.voxel.join(", ") + ")" : ""))
+					: h("div", { style: styles.note, "aria-label": "Probe readout" },
+						"probe: click the image in navigate mode"),
+				// Per-segment list (37.1-e): colour, name, visibility, opacity and
+				// size from the host's segments.items. Visibility/opacity apply
+				// set_segment locally and push {segment:{label,visible,opacity}}.
+				// Rename/confirm/reject/history and selected_segment mirroring are
+				// a later PR (host-decisions 16.7). Never disabled (37.1-g).
+				segments.length > 0
+					? h(
+							"div", { style: styles.segList, "aria-label": "Segment list" },
+							segments.map((seg) =>
+								h("div", { key: seg.label, style: styles.segRow },
+									h("span", { style: Object.assign({}, styles.swatch, { background: segColor(seg.color) }) }),
+									h("span", { style: styles.segName, title: seg.name || "Segment " + seg.label },
+										seg.name || "Segment " + seg.label),
+									h("button", {
+										type: "button",
+										style: seg.visible !== false ? Object.assign({}, styles.button, styles.buttonOn) : styles.button,
+										"aria-label": "Toggle segment " + seg.label,
+										onClick: () => changeSegment(seg.label, { visible: seg.visible === false })
+									}, seg.visible !== false ? "shown" : "hidden"),
+									h("input", {
+										type: "range", style: styles.slider, min: 0, max: 1, step: 0.05,
+										value: seg.opacity != null ? seg.opacity : 0.5,
+										"aria-label": "Segment " + seg.label + " opacity",
+										onChange: (e) => changeSegment(seg.label, { opacity: Math.round(parseFloat(e.target.value) * 100) / 100 })
+									}),
+									h("span", { style: styles.segMeta }, segVoxelsMl(seg, dimsRef.current && dimsRef.current.spacing))
+								)
+							)
+						)
+					: null,
 				// The measured values as text, every slice: the overlay draws the
 				// shown slice's shapes, this list names what the host measured.
 				annotations.length > 0
