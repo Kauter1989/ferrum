@@ -21,3 +21,14 @@ The operator configures what the agent may read and output in
 
 `plugin/` holds the manifest templates that the release workflow fills
 in (`__EXE__` becomes `.exe` on Windows).
+
+`clinical-interpretation/` is a **separate** harness skill (variant A,
+Stage 39.3), outside the FERRUM command surface. It reads FERRUM's measured
+facts and returns a **cited proposal** — a Lung-RADS-like category, a
+size-based T-descriptor and a follow-up interval — marked `proposed` and
+`research use only`, for a qualified person to confirm. It is not a
+diagnosis, never a treatment directive, and never writes to the FERRUM
+workspace. Its rule thresholds are illustrative and unverified; see
+`clinical-interpretation/reference/rules.md`. FERRUM's own safety rules are
+unchanged; the end-to-end hand-off is in
+`ferrum/reference/nodule-assessment.md`.
