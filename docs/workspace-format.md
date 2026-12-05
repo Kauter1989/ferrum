@@ -134,6 +134,7 @@ ws/ct1/
 ├── segments.json     # ferrum-segments v1
 ├── engine_inputs.json  # ferrum-engine-inputs v1 (absent when there are none)
 ├── renders/          # images written by the agent interface
+├── export/           # export bundle (report.json, …) and export report (report/ below)
 ├── audit.jsonl       # one JSON object per line
 ├── lineage.jsonl     # ferrum-lineage/1, content history (absent when empty)
 └── narration.jsonl   # ferrum-narration/1, demo commentary (absent when empty)
@@ -355,6 +356,27 @@ part of it. A change of the encoding changes the tag.
 - `narration.jsonl` holds agent-authored facts and reasoning only — no
   patient identifiers; the privacy scan covers the text (Stage 36).
 - Keep workspaces where the source data may live.
+
+### Metrics report (`export report`, Stage 39)
+
+`export report` writes `export/report/` (it replaces that subdirectory only;
+`export bundle` still replaces all of `export/`). Every file carries a
+SHA-256 in the command's envelope, and the identifier scan covers them all.
+
+| File | Content |
+|---|---|
+| `report.json` | structured facts (`ferrum-metrics-report` v1): a de-identified `study` header (modality, dims, spacing, value unit, slice counts — no name, id, birth date, accession, UID, date or description), the `metrics table` (`profile`, `params`, `unit`, `columns`, `rows`), and per row a facts-only `narrative`, the review `provenance`, optional `solid`/`pleura` measurements and a `key_image` reference; `disclaimer`, `unconfirmed_items` |
+| `report.md` | the same report as Markdown (the table, per-segment descriptions, `![...](key-<label>.png)` images, the disclaimer) |
+| `report.html` | self-contained HTML: inline CSS, the table and descriptions, key images embedded as base64 data URIs — no external resources |
+| `key-<label>.png` | a CPU-rendered axial slice at the segment's largest slice (the `view slice` path), the segment outlined |
+
+The narrative is descriptive facts only — size, density, shape, location,
+optional solid share and pleura distance, review status, warnings. It carries
+**no diagnosis, likelihood, category, stage or treatment wording**: clinical
+interpretation is a separate harness skill (variant A, Stage 39.3) outside
+FERRUM. The report writer formalises the `Exporter` notion minimally as a
+trait in `ferrum-agent` (`commands/report.rs`); no new dependency and no
+`ferrum-domain` I/O port are added here.
 
 ## 5. DICOM export
 

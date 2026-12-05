@@ -21,7 +21,7 @@ pub const DISCLAIMER: &str = "Produced with FERRUM, research and engineering sof
 Measurements and segmentations are proposals until a qualified person confirms them; items with status \
 'proposed' are unconfirmed.";
 
-fn file_entry(path: &Path) -> Result<Value, AgentError> {
+pub(super) fn file_entry(path: &Path) -> Result<Value, AgentError> {
     let (sha256, bytes) = ferrum_io::sha256_file(path)?;
     Ok(json!({ "path": path.to_string_lossy(), "bytes": bytes, "sha256": sha256 }))
 }

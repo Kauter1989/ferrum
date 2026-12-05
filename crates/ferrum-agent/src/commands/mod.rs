@@ -20,9 +20,11 @@ pub mod metrics;
 pub mod nodule;
 pub mod pacs;
 pub mod recommend;
+pub mod report;
 pub mod review;
 pub mod segment;
 pub mod study;
+pub mod table;
 pub mod tiles;
 pub mod view;
 pub mod view_state;
@@ -111,6 +113,7 @@ pub const COMMANDS: &[(&str, Command)] = &[
     ("segment shape", masks::shape),
     ("segment distance", masks::distance),
     ("segment metrics", metrics::metrics),
+    ("metrics table", table::table),
     ("segment components", masks::components),
     ("segment compare", masks::compare),
     ("segment edit", masks::edit),
@@ -120,6 +123,7 @@ pub const COMMANDS: &[(&str, Command)] = &[
     ("review confirm", review::confirm),
     ("review reject", review::reject),
     ("export bundle", export::bundle),
+    ("export report", report::report),
     ("pacs query", pacs::query),
     ("pacs retrieve", pacs::retrieve),
     ("pacs echo", pacs::echo),

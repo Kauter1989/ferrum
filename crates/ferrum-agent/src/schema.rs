@@ -405,6 +405,18 @@ fn mask_schema(command: &str) -> Option<(&'static str, Value)> {
                 &["workspace", "segment", "op"],
             ),
         ),
+        "metrics table" => (
+            "Every selected segment × the features of one profile in a single table (Stage 39, 39.1-a): the same per-segment computation as segment metrics, aggregated — facts only, no category, stage or diagnosis (clinical interpretation is a separate harness skill outside FERRUM). json (default) gives {profile{name,version}, params, unit, rows:[{segment, name, provenance{author,status}, features{id:{value,unit,reason?}}, warnings}], columns:[feature ids in profile order]}; csv gives the same table as text (header segment,name,status,<feature ids with units>, one row per segment, an undefined value an empty cell) under a csv field. segments selects labels (default: every segment); profile quick or clinical (default clinical). Unknown segment → not_found; unknown profile → bad_request listing the known ones. Intensity features need a CT study in HU (declare NIfTI with study open --modality CT).",
+            obj(
+                json!({
+                    "workspace": workspace(),
+                    "segments": { "type": "array", "items": label(), "description": "segment labels to tabulate (default: every segment of the workspace)" },
+                    "profile": { "type": "string", "enum": ferrum_radiomics::PROFILES.iter().map(|p| p.name).collect::<Vec<_>>(), "description": "which features to compute (default clinical: size, shape, connectivity, statistics and distribution)" },
+                    "format": { "type": "string", "enum": ["json", "csv"], "description": "output serialization (default json)" },
+                }),
+                &["workspace"],
+            ),
+        ),
         _ => return None,
     })
 }
@@ -501,6 +513,21 @@ fn export_schema(command: &str) -> Option<(&'static str, Value)> {
                     "deidentify": { "type": "string", "enum": ["basic"], "description": "de-identify the DICOM objects (SEG/SR) under the PS3.15 Basic Profile (Stage 31); applies to the dicom format" },
                     "deid_options": { "type": "array", "items": { "type": "string", "enum": ["retain_uids", "retain_dates_modified", "clean_descriptors", "retain_device_identity", "retain_institution_identity", "retain_patient_characteristics"] }, "description": "Basic Profile options on top of the default conservative profile; requires deidentify" },
                     "lineage": { "type": "boolean", "description": "also copy lineage.jsonl (the content history of annotations and segment metadata, ferrum-lineage/1) into the bundle (Stage 33); off by default" },
+                }),
+                &["workspace"],
+            ),
+        )),
+        "export report" => Some((
+            "Writes export/report/ in the workspace with SHA-256 of every file (Stage 39, 39.2-a): a human-readable physician report of the metrics table — a de-identified header (modality, dims, spacing, value unit; no patient identifiers), the table from metrics table, a per-segment narrative built from facts only (size long/short/mean mm, volume mL, mean density, shape sphericity/solidity, centroid and largest axial slice, optional solid share and pleura distance, review status, warnings), a key image (a CPU-rendered axial slice at each segment's largest slice, the view slice path) and a disclaimer (not a medical device; proposals until a qualified person confirms; research use only where flagged). Formats: html (self-contained, inline CSS and base64 images, no external resources), md, json (structured facts); default [html, json]. segments selects labels (default all), profile quick or clinical (default clinical), title names the report. solid_min adds the solid share (the caller's threshold, a measurement, not a classification); to names the lung/pleura segment for the distance to its surface. No diagnosis, likelihood, category, stage or treatment wording — clinical interpretation is a separate harness skill (variant A) outside FERRUM. The identifier scan covers every report file.",
+            obj(
+                json!({
+                    "workspace": workspace(),
+                    "formats": { "type": "array", "items": { "type": "string", "enum": ["html", "md", "json"] }, "minItems": 1, "description": "output formats (default [\"html\", \"json\"])" },
+                    "segments": { "type": "array", "items": integer(1, "segment label"), "description": "segment labels to report (default: every segment of the workspace)" },
+                    "profile": { "type": "string", "enum": ferrum_radiomics::PROFILES.iter().map(|p| p.name).collect::<Vec<_>>(), "description": "which features to compute (default clinical)" },
+                    "title": text("report title (default \"FERRUM metrics report\"; at most 4096 characters)"),
+                    "solid_min": { "type": "number", "description": "also report the share of the segment's voxels at or above this value (HU on CT); the caller's threshold, a measurement, not a classification" },
+                    "to": integer(1, "lung/pleura segment label: the distance from each segment to its outer surface (holes filled) is reported"),
                 }),
                 &["workspace"],
             ),
