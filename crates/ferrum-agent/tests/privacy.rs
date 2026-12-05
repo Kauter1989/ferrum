@@ -107,7 +107,7 @@ fn session(agent: &Agent, ws: &str, src: &Path) -> Vec<Value> {
         // covers 36.4-a — the narration text is agent-authored facts/reasoning
         (
             "demo narrate",
-            json!({ "workspace": ws, "text": "selecting the lung window for the demo", "phase": "select" }),
+            json!({ "workspace": ws, "text": "selecting the lung window for the demo", "phase": "select", "view_target": { "plane": "axial", "slice_index": 3 }, "segment": 1 }),
         ),
         ("probe", json!({ "workspace": ws, "point": { "voxel": [8, 8, 3] } })),
         ("stats", json!({ "workspace": ws, "sphere": { "center": { "voxel": [8, 8, 3] }, "radius_mm": 3 } })),

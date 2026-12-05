@@ -977,7 +977,6 @@ window.__ModuleLoader__.load({
 					// The narration feed (36.4-b) is light and rides every tick,
 					// so the agent's commentary appears without a reconnect.
 					fetchAnnotations();
-					fetchNarration();
 					clearInterval(pollTimer.current);
 					const gen = sessionGen.current + 1;
 					let ticks = 0;
@@ -991,6 +990,10 @@ window.__ModuleLoader__.load({
 					// start keeping the token alive (the first refresh learns the TTL)
 					clearTimeout(refreshTimer.current);
 					sessionGen.current += 1;
+					// The initial feed fetch runs AFTER the generation bump: its
+					// session guard would otherwise drop its own answer, leaving
+					// the feed blank until the first tick (review SHOULD-2).
+					fetchNarration();
 					refreshTimer.current = setTimeout(refreshToken, 5000);
 				} catch (e) {
 					setError(e && e.message ? e.message : String(e));
@@ -1035,10 +1038,12 @@ window.__ModuleLoader__.load({
 			/**
 			 * Read the agent's commentary feed (36.4-b): the narration steps the
 			 * agent appended via `demo narrate`, served by /api/narration. Rides
-			 * the live poll timer; a 401 goes through the token-refresh path, a
-			 * reconnect drops an in-flight answer (sessionGen), and a hiccup
-			 * keeps the last good feed on screen. The text is a proposal, not a
-			 * decision — the panel only displays it.
+			 * the live poll timer and fetches INCREMENTALLY (?since=<last id>),
+			 * so a quiet feed costs one empty answer, not the whole document;
+			 * connect resets the ref, which resumes from 0. A 401 goes through
+			 * the token-refresh path, a reconnect drops an in-flight answer
+			 * (sessionGen), and a hiccup keeps the last good feed on screen.
+			 * The text is a proposal, not a decision — the panel only displays it.
 			 */
 			const fetchNarration = React.useCallback(async () => {
 				const gen = sessionGen.current;
@@ -1046,7 +1051,9 @@ window.__ModuleLoader__.load({
 				const secret = tokenRef.current.trim();
 				if (!isLoopback(clean) || !tokenLooksValid(secret)) return;
 				try {
-					const response = await fetch(clean + "/api/narration?token=" + encodeURIComponent(secret));
+					const last = narrationRef.current[narrationRef.current.length - 1];
+					const since = last && typeof last.id === "number" ? last.id : 0;
+					const response = await fetch(clean + "/api/narration?since=" + since + "&token=" + encodeURIComponent(secret));
 					if (response.status === 401) {
 						refreshToken();
 						return;
@@ -1054,7 +1061,10 @@ window.__ModuleLoader__.load({
 					if (!response.ok) return;
 					const doc = await response.json();
 					if (sessionGen.current !== gen) return;
-					const steps = Array.isArray(doc.steps) ? doc.steps : [];
+					const fresh = Array.isArray(doc.steps) ? doc.steps : [];
+					if (fresh.length === 0) return;
+					// The local feed is bounded too; the render shows the latest 8.
+					const steps = narrationRef.current.concat(fresh).slice(-64);
 					narrationRef.current = steps;
 					setNarration(steps);
 				} catch (e) {

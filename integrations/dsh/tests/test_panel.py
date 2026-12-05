@@ -538,34 +538,49 @@ def test_the_controls_are_never_disabled_while_the_agent_works():
 def test_the_narration_feed_polls_and_renders_the_agent_steps():
     """36.4-b: the panel shows the agent's commentary in real time.
 
-    The feed polls /api/narration on the live timer, guards an in-flight
-    answer with the session generation, recovers a 401 through the token
-    refresh, and keeps the last good feed on a hiccup. The latest steps are
-    rendered phase + text, newest first. Removing the fetch or the render
+    The feed polls /api/narration incrementally (?since=<last id>) on the
+    live timer, guards an in-flight answer with the session generation,
+    recovers a 401 through the token refresh, and keeps the last good feed
+    on a hiccup. The connect-time fetch runs AFTER the generation bump, so
+    its own guard does not drop it. The latest steps are rendered phase +
+    text, newest first. Removing the fetch, the render or the ordering
     fails this test (non-vacuous).
     """
     # covers 36.4-b
     text = BUNDLE.read_text(encoding="utf-8")
 
     feed = _handler_source(text, "fetchNarration", "}, [refreshToken]);")
-    assert 'fetch(clean + "/api/narration?token="' in feed, "the feed does not read /api/narration with the token"
+    assert 'fetch(clean + "/api/narration?since="' in feed, "the feed does not read /api/narration incrementally"
+    assert "&token=" in feed, "the feed request does not carry the token"
+    assert 'const since = last && typeof last.id === "number" ? last.id : 0;' in feed, (
+        "the incremental cursor is not the last step's id"
+    )
+    assert "narrationRef.current.concat(fresh)" in feed, "new steps are not appended to the last good feed"
+    assert "if (fresh.length === 0) return;" in feed, "an empty answer re-renders the feed every tick"
     assert "response.status === 401" in feed, "the feed does not recognise a refused token"
     assert "refreshToken()" in feed, "a refused token does not trigger the refresh path"
     assert "sessionGen.current !== gen" in feed, "an in-flight feed answer is not dropped after a reconnect"
     assert "setNarration(steps)" in feed, "the feed does not update the narration state"
     assert "catch" in feed, "a host hiccup can throw out of the poll"
 
-    # The feed rides the live poll timer (every tick — the document is light).
+    # The feed rides the live poll timer (every tick — the answer is light).
     interval = text[text.index("pollTimer.current = setInterval(") :]
     interval = interval[: interval.index("}, 500);")]
     assert "fetchNarration()" in interval, "the narration poll was dropped from the timer"
 
-    # Connect resets the feed and takes the steps already narrated.
+    # Connect resets the feed (the cursor resumes from 0) and takes the steps
+    # already narrated — AFTER the generation bump, or the fetch's own session
+    # guard drops its answer and the feed stays blank until the first tick.
     connect = text[text.index("const connect = React.useCallback(") :]
     connect = connect[: connect.index("}, [origin, token, renderMode, draw, syncFromHost]);")]
     assert "narrationRef.current = []" in connect, "a reconnect keeps the old session's feed"
     assert "setNarration([])" in connect, "a reconnect keeps the old session's feed on screen"
-    assert "fetchNarration()" in connect, "connect does not take the steps already narrated"
+    # Two calls: one inside the poll timer, one at connect time. The LAST one
+    # is the connect-time fetch; it must run after the generation bump.
+    assert connect.count("fetchNarration()") == 2, "connect does not take the steps already narrated"
+    assert connect.index("sessionGen.current += 1") < connect.rindex("fetchNarration()"), (
+        "the connect-time feed fetch runs before the generation bump and is dropped by its own guard"
+    )
 
     # The render: the latest steps, phase + text, newest first.
     assert '"aria-label": "Narration feed"' in text, "there is no narration feed"

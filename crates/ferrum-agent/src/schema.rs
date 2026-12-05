@@ -473,14 +473,14 @@ fn view_state_object() -> Value {
 fn demo_schema(command: &str) -> Option<(&'static str, Value)> {
     Some(match command {
         "demo narrate" => (
-            "Appends one narration step to the workspace's narration.jsonl (ferrum-narration/1, Stage 36): the agent's commentary for the demo panel feed (the view host serves it at /api/narration). The text is agent-authored facts and reasoning — no patient identifiers; the identifier scan covers it. A step is a proposal, never a decision. Empty text is refused; the workspace keeps the last 1024 steps.",
+            "Appends one narration step to the workspace's narration.jsonl (ferrum-narration/1, Stage 36): the agent's commentary for the demo panel feed (the view host serves it at /api/narration). The text is agent-authored facts and reasoning — no patient identifiers; the identifier scan covers it. view_target carries view coordinates only (plane, slice, component, labels) — never paths or UIDs. A step is a proposal, never a decision. Empty text is refused; the workspace keeps the last 1024 steps.",
             obj(
                 json!({
                     "workspace": workspace(),
                     "text": text("the commentary: facts and reasoning, no patient identifiers (non-empty, at most 4096 characters)"),
                     "phase": text("demo phase, e.g. select/detect/refine/measure/report (default: step)"),
-                    "view_target": { "type": "object", "description": "what the step refers to in the view, e.g. {\"plane\":\"axial\",\"slice_index\":12} (optional)" },
-                    "segment": integer(1, "segment label the step refers to (optional, 1..=255)"),
+                    "view_target": { "type": "object", "description": "what the step refers to in the view: view coordinates only (e.g. {\"plane\":\"axial\",\"slice_index\":12}), never paths or UIDs (optional)" },
+                    "segment": { "type": "integer", "minimum": 1, "maximum": 255, "description": "segment label the step refers to (optional)" },
                 }),
                 &["workspace", "text"],
             ),

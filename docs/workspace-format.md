@@ -285,9 +285,15 @@ The recorded session and its replay are a later PR (36.4-c).
 | `segment` | optional segment label (1..=255) the step refers to |
 
 - The workspace keeps the last 1024 steps; an over-cap file is rewritten
-  atomically (oldest evicted first) and ids stay monotonic across evictions.
-- Reads are bounded: regular files only, at most 8 MiB; a malformed line is
-  an error, never a silent skip.
+  atomically (oldest evicted first, by bytes as well as count) and ids stay
+  monotonic across evictions.
+- The caps are mutually consistent: each step is at most 32 KiB serialised
+  (escaped control characters and multi-byte text count), so the worst
+  bounded file (~32 MiB) stays below the 48 MiB read cap — a bounded append
+  can never grow the file past what the reader accepts.
+- Reads are bounded: regular files only (a dangling symlink is refused, not
+  treated as absent), at most 48 MiB; a malformed line is an error, never a
+  silent skip.
 - A step is a proposal, not a decision: it confirms or rejects nothing.
 - Concurrent appends are serialised by the workspace lock (the agent takes
   it, as `view set` does).

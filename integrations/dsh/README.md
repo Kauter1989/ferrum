@@ -128,10 +128,11 @@ node integrations\dsh\smoke.js http://127.0.0.1:41234 <token>    # the host over
   edited function), and the measurement tools send `draw` inputs to the host
   and display the values from `GET /api/annotations`. The TF is panel-local;
   measurements are 2D (the axial slice the 2D view shows).
-- The narration feed (Stage 36 PR 4): the panel polls `GET /api/narration`
-  on the live timer and shows the agent's latest commentary steps (phase +
-  text, newest first), appended by `demo narrate`. The text is a proposal,
-  not a decision; a hiccup keeps the last good feed on screen.
+- The narration feed (Stage 36 PR 4): the panel polls
+  `GET /api/narration?since=<last id>` incrementally on the live timer and
+  shows the agent's latest commentary steps (phase + text, newest first),
+  appended by `demo narrate`. The text is a proposal, not a decision; a
+  hiccup keeps the last good feed on screen.
 - The whole volume crosses the wire once as `u16` storage (half the bytes of
   `f32`; Stage 29 PR 3), reconstructed from `value_range`; `?storage=f32` keeps
   the original form.

@@ -32,7 +32,7 @@ underscores) and a `ferrum-cli` sub-command. The parameters are listed in
 ## Demo narration
 | Command | Key parameters | Returns |
 |---|---|---|
-| `demo narrate` | `workspace`, `text` (agent-authored facts/reasoning, no patient identifiers; non-empty), `phase?` (default `step`), `view_target?` (object), `segment?` (label) | the stored step (`id`, `phase`, `text`, `ts`, `actor`, optional `view_target`/`segment`) and `count`; appended to `narration.jsonl` (`ferrum-narration/1`), served by the view host at `/api/narration` for the panel feed. A proposal, never a decision; the last 1024 steps are kept, ids monotonic |
+| `demo narrate` | `workspace`, `text` (agent-authored facts/reasoning, no patient identifiers; non-empty), `phase?` (default `step`), `view_target?` (object: view coordinates only, never paths/UIDs), `segment?` (label 1..=255) | the stored step (`id`, `phase`, `text`, `ts`, `actor`, optional `view_target`/`segment`) and `count`; appended to `narration.jsonl` (`ferrum-narration/1`), served by the view host at `/api/narration` for the panel feed. A proposal, never a decision; the last 1024 steps are kept, ids monotonic |
 
 ## Measuring
 | Command | Key parameters | Returns |

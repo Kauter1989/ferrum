@@ -17,8 +17,18 @@ pub const NARRATION_FORMAT: &str = "ferrum-narration/1";
 /// event ring does). Ids stay monotonic across evictions.
 pub const MAX_NARRATION_STEPS: usize = 1024;
 
-/// Largest narration file read, in bytes.
-pub const MAX_NARRATION_BYTES: u64 = 8 << 20;
+/// Largest serialised step (the JSON line, without its newline), in bytes.
+/// Bounds the *wire* size, not just the character count: a control character
+/// serialises as `\u00XX` (6 bytes) and a multi-byte character as up to 4, so
+/// 4096 characters of text can reach ~24 KiB escaped. The caps are mutually
+/// consistent: `MAX_NARRATION_STEPS × (MAX_STEP_BYTES + 1)` stays below
+/// [`MAX_NARRATION_BYTES`], so a bounded append can never grow the file past
+/// its own read cap (which would brick every later append and the feed).
+pub const MAX_STEP_BYTES: usize = 32 * 1024;
+
+/// Largest narration file read, in bytes: above the worst-case bounded file
+/// (1024 steps of at most [`MAX_STEP_BYTES`] each, ~32 MiB) with headroom.
+pub const MAX_NARRATION_BYTES: u64 = 48 << 20;
 
 /// Longest text of one step, in characters: commentary, not a document.
 pub const MAX_TEXT_CHARS: usize = 4096;
@@ -67,8 +77,13 @@ pub fn step_to_json(step: &NarrationStep) -> Value {
     obj
 }
 
-/// Parses a step from its JSON object; the error names the bad field.
+/// Parses a step from its JSON object; the error names the bad field. The
+/// serialised line is bounded by [`MAX_STEP_BYTES`] (escaped control
+/// characters and multi-byte text grow past the character counts).
 pub fn step_from_json(v: &Value) -> Result<NarrationStep, String> {
+    if v.to_string().len() > MAX_STEP_BYTES {
+        return Err(format!("step: at most {MAX_STEP_BYTES} serialised bytes"));
+    }
     let id = v["id"].as_u64().ok_or("id: a non-negative integer")?;
     let phase = v["phase"].as_str().ok_or("phase: a string")?;
     let text = v["text"].as_str().ok_or("text: a string")?;
@@ -196,5 +211,36 @@ mod tests {
         assert!(bad("segment", json!(256)).contains("segment"));
         assert!(bad("segment", json!("three")).contains("segment"));
         assert!(step_from_json(&json!({})).is_err());
+    }
+
+    // covers 36.4-a — the caps are mutually consistent: a bounded file of
+    // max-size steps always stays below the read cap, so an append can never
+    // grow the file past what read_narration accepts (no brick).
+    #[test]
+    fn the_caps_are_mutually_consistent() {
+        let worst_file = (MAX_NARRATION_STEPS as u64) * (MAX_STEP_BYTES as u64 + 1);
+        assert!(worst_file < MAX_NARRATION_BYTES, "worst bounded file {worst_file} vs read cap {MAX_NARRATION_BYTES}");
+    }
+
+    // covers 36.4-a — a worst-case step (control characters escape to 6
+    // bytes each, plus a max view_target) is accepted and stays bounded.
+    #[test]
+    fn a_worst_case_step_stays_within_the_byte_cap() {
+        let s = NarrationStep {
+            id: u64::MAX,
+            phase: "\u{1}".repeat(MAX_NAME_CHARS),
+            text: "\u{1}".repeat(MAX_TEXT_CHARS),
+            ts: Timestamp(1_800_000_000),
+            actor: "\u{1}".repeat(MAX_NAME_CHARS),
+            view_target: Some(json!({ "x": "y".repeat(MAX_VIEW_TARGET_BYTES - 8) })),
+            segment: Some(255),
+        };
+        let line = step_to_json(&s).to_string();
+        assert!(line.len() <= MAX_STEP_BYTES, "worst case {} bytes vs cap {MAX_STEP_BYTES}", line.len());
+        assert_eq!(step_from_json(&serde_json::from_str::<Value>(&line).unwrap()).unwrap(), s);
+        // one byte past the cap is refused, naming the bound
+        let mut big = step_to_json(&s);
+        big["extra"] = json!("z".repeat(MAX_STEP_BYTES));
+        assert!(step_from_json(&big).unwrap_err().contains("serialised bytes"));
     }
 }

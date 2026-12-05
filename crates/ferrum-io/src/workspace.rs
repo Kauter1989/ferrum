@@ -247,6 +247,18 @@ fn refuse_non_regular(path: &Path) -> Result<(), IoError> {
     Ok(())
 }
 
+/// Refuses a planted link at `path`; a missing entry is fine (a create makes
+/// a regular file). Looks at the link's OWN entry, so a **dangling** symlink
+/// is refused instead of read as absent — `exists()` follows links, and a
+/// create+append would then write the target outside the workspace.
+fn refuse_planted_link(path: &Path) -> Result<(), IoError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => refuse_non_regular(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(IoError::os(path, e)),
+    }
+}
+
 impl Workspace {
     /// Creates a workspace in `root` (created if needed) for `series`,
     /// opened from `source`. Hashes every file of the series. Fails if
@@ -639,7 +651,10 @@ impl Workspace {
     /// assigns the next monotonic id and the current time, appends the line
     /// and keeps the last [`crate::narration::MAX_NARRATION_STEPS`] steps (an
     /// over-cap file is rewritten atomically, oldest evicted first; ids never
-    /// repeat). Returns the stored step and the number of steps kept. The
+    /// repeat). The step's serialised line is bounded by
+    /// [`crate::narration::MAX_STEP_BYTES`], and the caps are mutually
+    /// consistent, so a bounded append can never grow the file past its own
+    /// read cap. Returns the stored step and the number of steps kept. The
     /// caller serialises concurrent appends (the agent takes the workspace
     /// lock, as `view set` does).
     pub fn append_narration(
@@ -650,7 +665,9 @@ impl Workspace {
         view_target: Option<Value>,
         segment: Option<u8>,
     ) -> Result<(crate::narration::NarrationStep, usize), IoError> {
-        use crate::narration::{step_to_json, validate_fields, NarrationStep, MAX_NARRATION_STEPS};
+        use crate::narration::{
+            step_to_json, validate_fields, NarrationStep, MAX_NARRATION_BYTES, MAX_NARRATION_STEPS, MAX_STEP_BYTES,
+        };
         let path = self.path(files::NARRATION);
         validate_fields(phase, text, actor, view_target.as_ref(), segment).map_err(|e| IoError::invalid(&path, e))?;
         let mut steps = self.read_narration()?;
@@ -669,22 +686,24 @@ impl Workspace {
         };
         let mut line =
             serde_json::to_string(&step_to_json(&step)).map_err(|e| IoError::invalid(&path, e.to_string()))?;
+        if line.len() > MAX_STEP_BYTES {
+            return Err(IoError::invalid(
+                &path,
+                format!("narration step larger than {MAX_STEP_BYTES} serialised bytes"),
+            ));
+        }
         line.push('\n');
+        // Guard the open itself: a link planted since the read must not turn
+        // the create+append into a write outside the workspace (a dangling
+        // symlink reads as absent to exists(), so check the link's own entry).
+        refuse_planted_link(&path)?;
         let mut f =
             std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| IoError::os(&path, e))?;
         f.write_all(line.as_bytes()).map_err(|e| IoError::os(&path, e))?;
         steps.push(step.clone());
-        if steps.len() > MAX_NARRATION_STEPS {
-            let kept = &steps[steps.len() - MAX_NARRATION_STEPS..];
-            let mut text = String::new();
-            for s in kept {
-                text.push_str(
-                    &serde_json::to_string(&step_to_json(s)).map_err(|e| IoError::invalid(&path, e.to_string()))?,
-                );
-                text.push('\n');
-            }
-            write_atomic(&path, text.as_bytes())?;
-            steps = kept.to_vec();
+        let size = std::fs::metadata(&path).map_err(|e| IoError::os(&path, e))?.len();
+        if steps.len() > MAX_NARRATION_STEPS || size > MAX_NARRATION_BYTES {
+            steps = self.evict_narration(&path, steps)?;
         }
         Ok((step, steps.len()))
     }
@@ -692,15 +711,18 @@ impl Workspace {
     /// The narration steps, oldest first; empty when the file is absent. At
     /// most the last [`crate::narration::MAX_NARRATION_STEPS`] steps are
     /// returned. Only a regular file of bounded size is read; a malformed
-    /// line is an error naming the file.
+    /// line is an error naming the file. A dangling symlink is refused, not
+    /// treated as absent: `exists()` follows links, and an append would then
+    /// create the target outside the workspace.
     pub fn read_narration(&self) -> Result<Vec<crate::narration::NarrationStep>, IoError> {
         use crate::narration::{step_from_json, MAX_NARRATION_BYTES, MAX_NARRATION_STEPS};
         let path = self.path(files::NARRATION);
-        if !path.exists() {
-            return Ok(Vec::new());
-        }
-        refuse_non_regular(&path)?;
-        let meta = std::fs::metadata(&path).map_err(|e| IoError::os(&path, e))?;
+        refuse_planted_link(&path)?;
+        let meta = match std::fs::metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(IoError::os(&path, e)),
+        };
         if meta.len() > MAX_NARRATION_BYTES {
             return Err(IoError::invalid(&path, format!("narration.jsonl larger than {MAX_NARRATION_BYTES} bytes")));
         }
@@ -717,6 +739,40 @@ impl Workspace {
             steps = steps.split_off(steps.len() - MAX_NARRATION_STEPS);
         }
         Ok(steps)
+    }
+
+    /// Rewrites `narration.jsonl` to its bounded window: the last
+    /// [`crate::narration::MAX_NARRATION_STEPS`] steps, and never more than
+    /// [`crate::narration::MAX_NARRATION_BYTES`] serialised (evicting by bytes
+    /// as well as count keeps the file readable even for a legacy file of
+    /// oversized steps). Atomic; returns the kept steps.
+    fn evict_narration(
+        &self,
+        path: &Path,
+        steps: Vec<crate::narration::NarrationStep>,
+    ) -> Result<Vec<crate::narration::NarrationStep>, IoError> {
+        use crate::narration::{step_to_json, MAX_NARRATION_BYTES, MAX_NARRATION_STEPS};
+        let start = steps.len().saturating_sub(MAX_NARRATION_STEPS);
+        let kept = &steps[start..];
+        let mut lines = Vec::with_capacity(kept.len());
+        let mut total: u64 = 0;
+        for s in kept {
+            let line = serde_json::to_string(&step_to_json(s)).map_err(|e| IoError::invalid(path, e.to_string()))?;
+            total += line.len() as u64 + 1;
+            lines.push(line);
+        }
+        let mut drop = 0;
+        while total > MAX_NARRATION_BYTES && lines.len() - drop > 1 {
+            total -= lines[drop].len() as u64 + 1;
+            drop += 1;
+        }
+        let mut text = String::new();
+        for line in &lines[drop..] {
+            text.push_str(line);
+            text.push('\n');
+        }
+        write_atomic(path, text.as_bytes())?;
+        Ok(steps[start + drop..].to_vec())
     }
 
     /// Compacts the lineage (33.5-b): keeps review boundaries and the last
@@ -1121,6 +1177,70 @@ mod tests {
         assert_eq!(steps.len(), MAX_NARRATION_STEPS);
         assert_eq!(steps[0].id, 5, "the oldest was evicted");
         assert_eq!(steps.last().unwrap().id, (MAX_NARRATION_STEPS + 4) as u64);
+    }
+
+    #[test]
+    fn max_size_steps_past_the_cap_never_brick_the_feed() {
+        // covers 36.4-a (review S2): worst-case steps (control characters
+        // escape to 6 bytes each, max view_target) fill the file past the
+        // step cap; eviction keeps it readable and ids monotonic — an append
+        // can never grow the file past its own read cap.
+        use crate::narration::{step_to_json, NarrationStep, MAX_NARRATION_BYTES, MAX_NARRATION_STEPS, MAX_STEP_BYTES};
+        let f = fixture();
+        let ws = Workspace::create(&f.root, &f.source, &f.series, "FERRUM test").unwrap();
+        let worst = |id: u64| NarrationStep {
+            id,
+            phase: "\u{1}".repeat(64),
+            text: "\u{1}".repeat(4096),
+            ts: Timestamp(1_800_000_000),
+            actor: "\u{1}".repeat(64),
+            view_target: Some(json!({ "x": "y".repeat(4088) })),
+            segment: Some(255),
+        };
+        let mut text = String::new();
+        for id in 1..=(MAX_NARRATION_STEPS as u64) {
+            let line = serde_json::to_string(&step_to_json(&worst(id))).unwrap();
+            assert!(line.len() <= MAX_STEP_BYTES);
+            text.push_str(&line);
+            text.push('\n');
+        }
+        let path = f.root.join(files::NARRATION);
+        std::fs::write(&path, &text).unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() <= MAX_NARRATION_BYTES);
+        // appends at the cap still read, evict and stay readable
+        for n in 1..=2u64 {
+            let (step, count) = ws
+                .append_narration(
+                    "measure",
+                    &"\u{1}".repeat(4096),
+                    "agent",
+                    Some(json!({ "x": "y".repeat(4088) })),
+                    Some(255),
+                )
+                .unwrap();
+            assert_eq!(step.id, MAX_NARRATION_STEPS as u64 + n, "ids stay monotonic");
+            assert_eq!(count, MAX_NARRATION_STEPS);
+            let steps = ws.read_narration().unwrap();
+            assert_eq!(steps.len(), MAX_NARRATION_STEPS, "the feed stays readable");
+            assert_eq!(steps.last().unwrap().id, MAX_NARRATION_STEPS as u64 + n);
+            let size = std::fs::metadata(&path).unwrap().len();
+            assert!(size <= MAX_NARRATION_BYTES, "the file stays under the read cap: {size}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_dangling_narration_symlink_is_refused_not_followed() {
+        // covers 36.4-a (review S1): exists() follows links, so a dangling
+        // symlink read as absent would let the create+append write outside
+        // the workspace. Both the read and the append refuse it.
+        let f = fixture();
+        let ws = Workspace::create(&f.root, &f.source, &f.series, "FERRUM test").unwrap();
+        let outside = f.root.parent().unwrap().join("outside.jsonl");
+        std::os::unix::fs::symlink(&outside, f.root.join(files::NARRATION)).unwrap();
+        assert!(ws.read_narration().is_err(), "a dangling link is not an absent file");
+        assert!(ws.append_narration("step", "x", "agent", None, None).is_err());
+        assert!(!outside.exists(), "no write outside the workspace");
     }
 
     #[test]
