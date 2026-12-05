@@ -22,7 +22,7 @@ use serde_json::{json, Map, Value};
 use super::export::{file_entry, DISCLAIMER, EXPORT_DIR};
 use super::masks::{region, segment_label, solid_json, surface_distance};
 use super::table::{build, column_header};
-use super::view::{render_pixels, window, Layout, SegmentOverlay};
+use super::view::{mask_plan, render_pixels, window, Layout, SegmentOverlay, MASK_FILL};
 use super::Ctx;
 use crate::config::AgentConfig;
 use crate::envelope::{AgentError, Output};
@@ -88,6 +88,13 @@ fn round(x: f64, digits: i32) -> f64 {
     (x * f).round() / f
 }
 
+/// The modality as a DICOM code, never a crafted free-text value: the header
+/// must not carry identifiers smuggled into the Modality tag (S1). A value
+/// that is not a code becomes empty rather than being echoed verbatim.
+fn safe_modality(raw: &str) -> String {
+    ferrum_domain::parse_modality(raw).unwrap_or_default()
+}
+
 /// The de-identified study header: geometry and units only — no patient name,
 /// id, birth date, accession, UID, date or description.
 fn study_header(study: &Study) -> Value {
@@ -96,7 +103,7 @@ fn study_header(study: &Study) -> Value {
     let slices: Map<String, Value> =
         SliceAxis::ALL.iter().map(|a| (a.label().to_lowercase(), json!(a.slice_count(v)))).collect();
     json!({
-        "modality": study.metadata.modality,
+        "modality": safe_modality(&study.metadata.modality),
         "dims": [d.x, d.y, d.z],
         "spacing_mm": [s.x, s.y, s.z],
         "value_unit": study.value_unit(),
@@ -159,7 +166,7 @@ fn narrative(row: &Value, unit: &str, solid: Option<&Value>, pleura: Option<&Val
     }
     if let Some(pl) = pleura {
         let to = pl["to_segment"].as_u64().unwrap_or(0);
-        s += &format!(" distance to pleura (segment {to}) {:.1} mm;", pl["mm"].as_f64().unwrap_or(0.0));
+        s += &format!(" distance to segment {to} surface {:.1} mm;", pl["mm"].as_f64().unwrap_or(0.0));
     }
     s += &format!(" review status: {}.", row["provenance"]["status"].as_str().unwrap_or("proposed"));
     if let Some(w) = row["warnings"].as_array().filter(|w| !w.is_empty()) {
@@ -179,6 +186,10 @@ struct KeyImage {
     sha256: String,
     bytes: u64,
     base64: String,
+    /// Clean Pixel Data: a mask was applied to the rendered pixels.
+    masked: bool,
+    /// Where the mask came from (`burned_in`, `regions` or `none`).
+    mask_source: &'static str,
 }
 
 impl KeyImage {
@@ -187,6 +198,7 @@ impl KeyImage {
         json!({
             "file": self.file, "slice_number": self.slice_number,
             "width": self.width, "height": self.height, "sha256": self.sha256, "bytes": self.bytes,
+            "mask": { "applied": self.masked, "source": self.mask_source, "fill": MASK_FILL },
         })
     }
 }
@@ -201,8 +213,11 @@ fn png_bytes(width: u32, height: u32, rgb: &[u8]) -> Result<Vec<u8>, AgentError>
 }
 
 /// Renders and writes `key-<label>.png` at the segment's largest axial slice
-/// (the same CPU path as `view slice`), with the segment outlined. `None` when
-/// the slice is unknown or out of range.
+/// (the same CPU path as `view slice`), with the visible segments outlined.
+/// Clean Pixel Data (B1): a flagged source (`BurnedInAnnotation`) is masked
+/// before drawing — the conservative whole-volume mask the view path uses —
+/// so burned-in identifiers never leave FERRUM in a key image. `None` when the
+/// slice is unknown or out of range.
 fn render_key_image(
     study: &Study,
     config: &AgentConfig,
@@ -219,7 +234,11 @@ fn render_key_image(
     let layout = Layout::new(&study.volume, SliceAxis::Axial, index, size);
     let w = window(study, &Params::new(&json!({}))?)?;
     let overlay = SegmentOverlay { style: SegmentStyle::Outline, opacity: None };
-    let rgb = render_pixels(study, &study.volume, &layout, w, Some(overlay));
+    // the same mask the view path resolves for a flagged source (Clean Pixel Data)
+    let mask = mask_plan(study, &Params::new(&json!({ "masked": true }))?)?;
+    let masked = (!mask.boxes.is_empty()).then(|| study.volume.masked_copy(&mask.boxes, MASK_FILL));
+    let volume = masked.as_ref().unwrap_or_else(|| study.volume.as_ref());
+    let rgb = render_pixels(study, volume, &layout, w, Some(overlay));
     let png = png_bytes(layout.width, layout.height, &rgb)?;
     let file = format!("key-{label}.png");
     let path = dir.join(&file);
@@ -234,6 +253,8 @@ fn render_key_image(
         sha256,
         bytes,
         base64: base64::engine::general_purpose::STANDARD.encode(&png),
+        masked: !mask.boxes.is_empty(),
+        mask_source: mask.source,
     }))
 }
 
@@ -285,9 +306,19 @@ fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-/// Escapes a Markdown table cell (pipes and line breaks).
+/// Escapes a Markdown table cell: neutralized text (S2) with pipes escaped.
 fn md_cell(s: &str) -> String {
-    s.replace('|', "\\|").replace(['\n', '\r'], " ")
+    md_text(s).replace('|', "\\|")
+}
+
+/// Neutralizes text for Markdown (table cells, title, headings, narrative):
+/// control characters become spaces and HTML-significant characters are
+/// escaped, so a caller-supplied name or title cannot inject markup or break
+/// the document (S2). The same trust model as the bundle: caller text is
+/// echoed, neutralized; the no-diagnosis guarantee covers FERRUM-authored text.
+fn md_text(s: &str) -> String {
+    let cleaned: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    cleaned.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 /// The study header as a Markdown bullet list.
@@ -330,8 +361,11 @@ fn md_table(doc: &Value) -> String {
 
 /// The full Markdown report.
 fn markdown(doc: &Value, images: &[KeyImage]) -> String {
-    let mut out =
-        format!("# {}\n\n> {}\n\n", doc["title"].as_str().unwrap_or(""), doc["disclaimer"].as_str().unwrap_or(""));
+    let mut out = format!(
+        "# {}\n\n> {}\n\n",
+        md_text(doc["title"].as_str().unwrap_or("")),
+        md_text(doc["disclaimer"].as_str().unwrap_or("")),
+    );
     out += "## Study\n\n";
     out += &md_study(doc);
     out += "\n## Metrics table\n\n";
@@ -339,13 +373,13 @@ fn markdown(doc: &Value, images: &[KeyImage]) -> String {
     out += "\n## Segment descriptions\n\n";
     for r in doc["rows"].as_array().cloned().unwrap_or_default() {
         let label = r["segment"].as_u64().unwrap_or(0);
-        out += &format!("### Segment {label} — {}\n\n", r["name"].as_str().unwrap_or(""));
-        out += &format!("{}\n\n", r["narrative"].as_str().unwrap_or(""));
+        out += &format!("### Segment {label} — {}\n\n", md_text(r["name"].as_str().unwrap_or("")));
+        out += &format!("{}\n\n", md_text(r["narrative"].as_str().unwrap_or("")));
         if let Some(k) = images.iter().find(|k| u64::from(k.label) == label) {
             out += &format!("![axial slice {} of segment {label}]({})\n\n", k.slice_number, k.file);
         }
     }
-    out += &format!("---\n\n{}\n", doc["disclaimer"].as_str().unwrap_or(""));
+    out += &format!("---\n\n{}\n", md_text(doc["disclaimer"].as_str().unwrap_or("")));
     out
 }
 
@@ -507,7 +541,7 @@ pub fn report(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
     let formats = report_formats(p)?;
     let title = title_param(p)?;
     let solid_min = p.f64("solid_min")?;
-    let table = build(ctx, p)?;
+    let (table, table_warnings) = build(ctx, p)?;
     let study = ctx.study(p)?;
     let to = optional_to(study, p)?;
     let dir = study.workspace.path(EXPORT_DIR).join(REPORT_DIR);
@@ -550,5 +584,38 @@ pub fn report(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
     if unconfirmed > 0 {
         out = out.warn(format!("{unconfirmed} item(s) are unconfirmed proposals; the report marks them as such"));
     }
+    for w in table_warnings {
+        out = out.warn(w);
+    }
+    if images.iter().any(|k| k.masked) {
+        out = out.warn(
+            "key images mask burned-in regions (Clean Pixel Data): a source is flagged BurnedInAnnotation, \
+             so the affected pixels are replaced by a solid fill before drawing",
+        );
+    }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // covers S1 — a crafted Modality tag never reaches the report header
+    #[test]
+    fn the_header_modality_is_a_code_never_crafted_text() {
+        assert_eq!(safe_modality("CT"), "CT");
+        assert_eq!(safe_modality("ct"), "CT");
+        assert_eq!(safe_modality("DOE^JANE"), "", "a name smuggled into Modality is dropped");
+        assert_eq!(safe_modality("MRN-4711"), "", "an id is not a modality code");
+        assert_eq!(safe_modality(""), "");
+    }
+
+    // covers S2 — caller text is neutralized for Markdown prose
+    #[test]
+    fn markdown_text_neutralizes_control_chars_and_html() {
+        let safe = md_text("Bad\nName <script>alert(1)</script>");
+        assert!(!safe.contains("<script>"), "HTML is escaped: {safe}");
+        assert!(safe.contains("&lt;script&gt;"), "{safe}");
+        assert!(!safe.contains('\n'), "control chars become spaces: {safe}");
+    }
 }

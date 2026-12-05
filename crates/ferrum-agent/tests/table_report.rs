@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 /// Terms that would turn a measurement into a clinical claim. None may appear
 /// in the table or in any report file (the narrative is facts only).
-const FORBIDDEN: [&str; 24] = [
+const FORBIDDEN: [&str; 27] = [
     "malignan",
     "benign",
     "cancer",
@@ -37,6 +37,9 @@ const FORBIDDEN: [&str; 24] = [
     "probability",
     "biopsy",
     "tumour",
+    "tumor",
+    "neoplasm",
+    "therapy",
 ];
 
 struct Fixture {
@@ -108,12 +111,15 @@ fn assert_no_forbidden(what: &str, text: &str) {
 
 /// Removes base64 image payloads from HTML before a word scan: random base64
 /// can spell a short term by chance, and the pixels are not authored text.
+/// Anchored to the full `<img src="data:image/png;base64,` attribute (S4) so a
+/// segment named "base64," can never make the scan swallow authored narrative.
 fn without_images(html: &str) -> String {
+    const ANCHOR: &str = "src=\"data:image/png;base64,";
     let mut out = String::new();
     let mut rest = html;
-    while let Some(pos) = rest.find("base64,") {
-        out += &rest[..pos];
-        rest = &rest[pos + "base64,".len()..];
+    while let Some(pos) = rest.find(ANCHOR) {
+        out += &rest[..pos + ANCHOR.len()];
+        rest = &rest[pos + ANCHOR.len()..];
         match rest.find('"') {
             Some(q) => rest = &rest[q..],
             None => break,
@@ -363,7 +369,7 @@ fn report_solid_share_and_pleura_distance_are_measurements() {
     // the pleura distance to segment 2 is a positive measurement
     assert_eq!(cube["pleura"]["to_segment"], 2);
     assert!(cube["pleura"]["mm"].as_f64().unwrap() > 0.0);
-    assert!(cube["narrative"].as_str().unwrap().contains("distance to pleura (segment 2)"));
+    assert!(cube["narrative"].as_str().unwrap().contains("distance to segment 2 surface"));
     // the sphere is 100 HU: nothing solid at >= 350; and it IS the target, so no pleura line
     close(sphere["solid"]["share"].as_f64().unwrap(), 0.0, 1e-6, "sphere solid share");
     assert!(sphere.get("pleura").is_none(), "a segment is not its own pleura target");
@@ -387,7 +393,10 @@ fn report_embeds_the_metrics_table() {
     assert_eq!(doc["columns"], t["columns"]);
     assert_eq!(doc["profile"], t["profile"]);
     assert_eq!(doc["unit"], t["unit"]);
-    for (row, trow) in doc["rows"].as_array().unwrap().iter().zip(t["rows"].as_array().unwrap()) {
+    let doc_rows = doc["rows"].as_array().unwrap();
+    let t_rows = t["rows"].as_array().unwrap();
+    assert_eq!(doc_rows.len(), t_rows.len(), "the report tabulates the same segments");
+    for (row, trow) in doc_rows.iter().zip(t_rows) {
         assert_eq!(row["features"], trow["features"], "the report table is the metrics table");
     }
 }
@@ -425,4 +434,76 @@ fn report_does_not_disturb_the_bundle() {
     f.ok("export report", json!({ "formats": ["json"] }));
     assert!(bundle_report.exists(), "export report writes export/report/, not export/report.json");
     assert!(f.report_dir().join("report.json").exists());
+}
+
+// covers S3 — a formula-like name is guarded; negative measurements stay numeric
+#[test]
+fn csv_guards_formula_injection_but_keeps_numbers() {
+    let f = fixture();
+    f.ok("study open", json!({ "path": f.nifti, "modality": "ct" }));
+    f.ok("segment threshold", json!({ "seed": { "voxel": [30, 30, 14] }, "min": 500, "max": 1500, "name": "=1+1" }));
+    f.ok("segment threshold", json!({ "seed": { "voxel": [14, 20, 15] }, "min": 50, "max": 150, "name": "Sphere" }));
+    let d = f.ok("metrics table", json!({ "format": "csv", "profile": "quick" }));
+    let csv = d["csv"].as_str().unwrap();
+    assert!(csv.contains("'=1+1"), "a formula-like name is prefixed with ': {csv}");
+    assert!(csv.contains('-'), "a negative measurement (the sphere centroid) is present");
+    assert!(!csv.contains("'-"), "negative numbers stay numeric, not prefixed: {csv}");
+}
+
+// covers S1 — a workspace with zero segments gives an empty table, not an error
+#[test]
+fn a_workspace_with_no_segments_gives_an_empty_table() {
+    let f = fixture();
+    f.ok("study open", json!({ "path": f.nifti, "modality": "ct" }));
+    let t = f.ok("metrics table", json!({}));
+    assert_eq!(t["rows"].as_array().unwrap().len(), 0);
+    assert_eq!(t["columns"].as_array().unwrap().len(), ferrum_radiomics::CLINICAL.features.len());
+    assert_eq!(t["unit"], "HU");
+    assert_eq!(t["params"]["preprocessing"], "none", "the fallback params branch");
+    let d = f.ok("export report", json!({ "formats": ["json"] }));
+    assert_eq!(d["segments"], 0);
+    assert_eq!(d["unconfirmed_items"], 0);
+}
+
+// covers S1 — an emptied segment among valid ones is skipped with a warning
+#[test]
+fn an_emptied_segment_is_skipped_with_a_warning() {
+    let f = fixture();
+    f.open();
+    // empty the sphere (label 2) by restricting it to a box elsewhere
+    f.ok("segment edit", json!({ "segment": 2, "op": "restrict_to_box", "box": { "min": { "voxel": [0, 0, 0] }, "max": { "voxel": [1, 1, 1] } } }));
+    let e = f.run("metrics table", json!({}));
+    assert_eq!(e["ok"], true, "{e:#}");
+    assert_eq!(e["data"]["rows"].as_array().unwrap().len(), 1, "only the cube remains");
+    assert_eq!(e["data"]["rows"][0]["segment"], 1);
+    assert!(e["warnings"].to_string().contains("no voxels"), "the skip is reported: {e:#}");
+    let d = f.ok("export report", json!({ "formats": ["json"] }));
+    assert_eq!(d["segments"], 1, "the report skips the empty segment too");
+}
+
+// covers S1 — the unit-unknown refusal still propagates through the table
+#[test]
+fn a_study_without_a_modality_is_refused_through_the_table() {
+    let f = fixture();
+    f.ok("study open", json!({ "path": f.nifti }));
+    f.ok("segment threshold", json!({ "seed": { "voxel": [30, 30, 14] }, "min": 500, "max": 1500, "name": "Cube" }));
+    let e = f.err("metrics table", json!({}));
+    assert_eq!(e["code"], "bad_request");
+    assert!(e["message"].as_str().unwrap().contains("unit of the voxel values is unknown"), "{e:#}");
+    assert_eq!(f.err("export report", json!({ "formats": ["json"] }))["code"], "bad_request");
+}
+
+// covers S2 — a caller name with HTML/newlines is neutralized in md and html
+#[test]
+fn markdown_neutralizes_a_hostile_segment_name() {
+    let f = fixture();
+    f.ok("study open", json!({ "path": f.nifti, "modality": "ct" }));
+    f.ok("segment threshold", json!({ "seed": { "voxel": [30, 30, 14] }, "min": 500, "max": 1500, "name": "Bad\nName <script>alert(1)</script>" }));
+    f.ok("export report", json!({ "formats": ["md", "html", "json"] }));
+    let md = std::fs::read_to_string(f.report_dir().join("report.md")).unwrap();
+    assert!(!md.contains("<script>"), "raw HTML is not injected into the md");
+    assert!(md.contains("&lt;script&gt;"), "the name is escaped in the md");
+    let html = std::fs::read_to_string(f.report_dir().join("report.html")).unwrap();
+    assert!(!html.contains("<script>alert"), "the html escapes the name too");
+    assert!(html.contains("&lt;script&gt;"));
 }

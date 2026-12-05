@@ -9,7 +9,7 @@
 use ferrum_radiomics::{MetricsError, Profile};
 use serde_json::{json, Map, Value};
 
-use super::masks::segment_label;
+use super::masks::{region, segment_label};
 use super::Ctx;
 use crate::envelope::{AgentError, Output};
 use crate::params::Params;
@@ -60,23 +60,32 @@ fn row(out: &Output) -> Value {
     })
 }
 
-/// The aggregate table as JSON: `{profile, params, unit, rows, columns}`.
-/// Shared by `metrics table` and `export report` so the report embeds exactly
-/// this table. `columns` are the profile's feature ids in result order.
-pub(super) fn build(ctx: &mut Ctx, p: &Params) -> Result<Value, AgentError> {
+/// The aggregate table as JSON `{profile, params, unit, rows, columns}` plus
+/// warnings. Shared by `metrics table` and `export report` so the report embeds
+/// exactly this table. `columns` are the profile's feature ids in result order.
+/// A selected segment with no voxels is skipped with a warning (S1) rather than
+/// aborting the whole table; an unknown segment or profile is still an error.
+pub(super) fn build(ctx: &mut Ctx, p: &Params) -> Result<(Value, Vec<String>), AgentError> {
     let profile_name = p.str("profile")?.unwrap_or("clinical");
     let profile = Profile::by_name(profile_name).map_err(profile_error)?;
     let workspace = p.req_str("workspace")?.to_owned();
-    // select the segments and read the fallback unit before the per-segment
-    // calls, so the study borrow does not overlap them
-    let (labels, fallback_unit) = {
+    // select the segments, note the empty ones and read the fallback unit before
+    // the per-segment calls, so the study borrow does not overlap them
+    let (labels, empty, fallback_unit) = {
         let study = ctx.study(p)?;
-        (selected_labels(study, p)?, study.value_unit().to_owned())
+        let labels = selected_labels(study, p)?;
+        let empty: Vec<u8> = labels.iter().copied().filter(|l| region(&study.segments, *l).is_none()).collect();
+        (labels, empty, study.value_unit().to_owned())
     };
     let columns: Vec<Value> = profile.features.iter().map(|id| json!(id)).collect();
     let mut rows = Vec::new();
+    let mut warnings = Vec::new();
     let mut meta: Option<(Value, Value)> = None;
     for label in labels {
+        if empty.contains(&label) {
+            warnings.push(format!("segment {label} has no voxels; left out of the table"));
+            continue;
+        }
         let sp = json!({ "workspace": workspace, "segment": label, "profile": profile_name });
         let out = super::metrics::metrics(ctx, &Params::new(&sp)?)?;
         if meta.is_none() {
@@ -85,21 +94,27 @@ pub(super) fn build(ctx: &mut Ctx, p: &Params) -> Result<Value, AgentError> {
         rows.push(row(&out));
     }
     let (params, unit) = meta.unwrap_or_else(|| (json!({ "preprocessing": "none" }), json!(fallback_unit)));
-    Ok(json!({
+    let table = json!({
         "profile": { "name": profile.name, "version": profile.version },
         "params": params,
         "unit": unit,
         "rows": rows,
         "columns": columns,
-    }))
+    });
+    Ok((table, warnings))
 }
 
 /// A CSV cell: quoted when it holds a comma, quote or line break (RFC 4180).
+/// A text cell that could run as a spreadsheet formula (leading `=`, `+`, `-`,
+/// `@`, tab or CR) is prefixed with `'` (S3); a pure number — including a
+/// negative measurement — is left numeric so the values stay usable.
 fn csv_cell(s: &str) -> String {
-    if s.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", s.replace('"', "\"\""))
+    let dangerous = s.starts_with(['=', '+', '-', '@', '\t', '\r']) && s.parse::<f64>().is_err();
+    let guarded = if dangerous { format!("'{s}") } else { s.to_owned() };
+    if guarded.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", guarded.replace('"', "\"\""))
     } else {
-        s.to_owned()
+        guarded
     }
 }
 
@@ -150,16 +165,21 @@ pub fn table(ctx: &mut Ctx, p: &Params) -> Result<Output, AgentError> {
     if !FORMATS.contains(&format) {
         return Err(AgentError::bad_request(format!("format: one of {FORMATS:?}")));
     }
-    let data = build(ctx, p)?;
-    if format == "csv" {
+    let (data, warnings) = build(ctx, p)?;
+    let mut out = if format == "csv" {
         let csv = to_csv(&data);
-        let mut out = data;
-        if let Some(m) = out.as_object_mut() {
+        let mut d = data;
+        if let Some(m) = d.as_object_mut() {
             m.remove("rows");
             m.insert("format".into(), json!("csv"));
             m.insert("csv".into(), json!(csv));
         }
-        return Ok(Output::new(out));
+        Output::new(d)
+    } else {
+        Output::new(data)
+    };
+    for w in warnings {
+        out = out.warn(w);
     }
-    Ok(Output::new(data))
+    Ok(out)
 }

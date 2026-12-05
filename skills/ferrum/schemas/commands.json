@@ -3023,7 +3023,7 @@
     }
   },
   "metrics table": {
-    "description": "Every selected segment × the features of one profile in a single table (Stage 39, 39.1-a): the same per-segment computation as segment metrics, aggregated — facts only, no category, stage or diagnosis (clinical interpretation is a separate harness skill outside FERRUM). json (default) gives {profile{name,version}, params, unit, rows:[{segment, name, provenance{author,status}, features{id:{value,unit,reason?}}, warnings}], columns:[feature ids in profile order]}; csv gives the same table as text (header segment,name,status,<feature ids with units>, one row per segment, an undefined value an empty cell) under a csv field. segments selects labels (default: every segment); profile quick or clinical (default clinical). Unknown segment → not_found; unknown profile → bad_request listing the known ones. Intensity features need a CT study in HU (declare NIfTI with study open --modality CT).",
+    "description": "Every selected segment × the features of one profile in a single table (Stage 39, 39.1-a): the same per-segment computation as segment metrics, aggregated — facts only, no category, stage or diagnosis (clinical interpretation is a separate harness skill outside FERRUM). json (default) gives {profile{name,version}, params, unit, rows:[{segment, name, provenance{author,status}, features{id:{value,unit,reason?}}, warnings}], columns:[feature ids in profile order]}; csv gives the same table as text (header segment,name,status,<feature ids with units>, one row per segment, an undefined value an empty cell, a formula-like text cell prefixed with ') under a csv field. segments selects labels (default: every segment); a selected segment with no voxels is skipped with a warning rather than aborting the table. profile quick or clinical (default clinical). Unknown segment → not_found; unknown profile → bad_request listing the known ones. Intensity features need a CT study in HU (declare NIfTI with study open --modality CT).",
     "parameters": {
       "type": "object",
       "properties": {
@@ -3036,9 +3036,10 @@
           "items": {
             "type": "integer",
             "minimum": 1,
+            "maximum": 255,
             "description": "segment label"
           },
-          "description": "segment labels to tabulate (default: every segment of the workspace)"
+          "description": "segment labels to tabulate (default: every segment of the workspace); a segment with no voxels is skipped with a warning"
         },
         "profile": {
           "type": "string",
@@ -3483,7 +3484,7 @@
     }
   },
   "export report": {
-    "description": "Writes export/report/ in the workspace with SHA-256 of every file (Stage 39, 39.2-a): a human-readable physician report of the metrics table — a de-identified header (modality, dims, spacing, value unit; no patient identifiers), the table from metrics table, a per-segment narrative built from facts only (size long/short/mean mm, volume mL, mean density, shape sphericity/solidity, centroid and largest axial slice, optional solid share and pleura distance, review status, warnings), a key image (a CPU-rendered axial slice at each segment's largest slice, the view slice path) and a disclaimer (not a medical device; proposals until a qualified person confirms; research use only where flagged). Formats: html (self-contained, inline CSS and base64 images, no external resources), md, json (structured facts); default [html, json]. segments selects labels (default all), profile quick or clinical (default clinical), title names the report. solid_min adds the solid share (the caller's threshold, a measurement, not a classification); to names the lung/pleura segment for the distance to its surface. No diagnosis, likelihood, category, stage or treatment wording — clinical interpretation is a separate harness skill (variant A) outside FERRUM. The identifier scan covers every report file.",
+    "description": "Writes export/report/ in the workspace with SHA-256 of every file (Stage 39, 39.2-a): a human-readable physician report of the metrics table — a de-identified header (modality as a code, dims, spacing, value unit; no patient identifiers), the table from metrics table, a per-segment narrative built from facts only (size long/short/mean mm, volume mL, mean density, shape sphericity/solidity, centroid and largest axial slice, optional solid share and distance to a target segment, review status, warnings), a key image (a CPU-rendered axial slice at each segment's largest slice, the view slice path; a source flagged BurnedInAnnotation is masked first — Clean Pixel Data — so burned-in identifiers never leave FERRUM) and a disclaimer (not a medical device; proposals until a qualified person confirms; research use only where flagged). Formats: html (self-contained, inline CSS and base64 images, no external resources), md, json (structured facts); default [html, json]. segments selects labels (default all; a segment with no voxels is skipped with a warning), profile quick or clinical (default clinical), title names the report. solid_min adds the solid share (the caller's threshold, a measurement, not a classification); to names a target segment for the distance to its surface. Caller-supplied title/names are echoed and neutralized (the bundle's trust model); the no-diagnosis guarantee covers FERRUM-authored text. No diagnosis, likelihood, category, stage or treatment wording — clinical interpretation is a separate harness skill (variant A) outside FERRUM. The identifier scan covers every report file.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -3509,9 +3510,10 @@
           "items": {
             "type": "integer",
             "minimum": 1,
+            "maximum": 255,
             "description": "segment label"
           },
-          "description": "segment labels to report (default: every segment of the workspace)"
+          "description": "segment labels to report (default: every segment of the workspace); a segment with no voxels is skipped with a warning"
         },
         "profile": {
           "type": "string",
@@ -3523,7 +3525,8 @@
         },
         "title": {
           "type": "string",
-          "description": "report title (default \"FERRUM metrics report\"; at most 4096 characters)"
+          "maxLength": 4096,
+          "description": "report title (default \"FERRUM metrics report\"; at most 4096 characters); caller-supplied, echoed and neutralized like the bundle's names"
         },
         "solid_min": {
           "type": "number",
