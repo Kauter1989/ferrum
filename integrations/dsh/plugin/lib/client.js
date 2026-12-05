@@ -407,9 +407,13 @@ window.__ModuleLoader__.load({
 			// The live poll's baseline (36.1-b): the last host revision applied,
 			// and the panel's own plane/window values to diff the host state
 			// against, so the echo of a pushed input changes nothing (28.2-a).
+			// The label-grid hash and the segment signature gate the heavy
+			// re-upload: a view-only change never re-fetches the grid.
 			const revRef = React.useRef(null);
 			const planeRef = React.useRef("axial");
 			const windowRef = React.useRef(null);
+			const labelsShaRef = React.useRef(null);
+			const segmentsSigRef = React.useRef(null);
 
 			modeRef.current = mode;
 
@@ -529,9 +533,12 @@ window.__ModuleLoader__.load({
 		 * PR), so the poll timer reads /api/state and a changed `rev` applies
 		 * the host state to the local renderer: an agent's `view set` or a new
 		 * mask appears without a reconnect. The voxels are never re-fetched;
-		 * only the state and the whole label grid travel again (the dirty-box
-		 * partial upload is 36.2). The camera is NOT synced: orbit/zoom stay
-		 * local until the panel pushes its camera to the host (37.2).
+		 * the light /api/labels.json description travels on every change and
+		 * its sha256 gates the heavy grid fetch, so a view-only change (a
+		 * scroll, a window, a plane) never re-uploads the labels. When the grid
+		 * did change the whole grid travels again (the dirty-box partial upload
+		 * is 36.2). The camera is NOT synced: orbit/zoom stay local until the
+		 * panel pushes its camera to the host (37.2).
 		 */
 		const syncFromHost = React.useCallback(async () => {
 			const gen = sessionGen.current;
@@ -552,29 +559,50 @@ window.__ModuleLoader__.load({
 				if (!stateResponse.ok) return;
 				const st = await stateResponse.json();
 				if (typeof st.rev !== "number" || st.rev === revRef.current) return;
-				const labResponse = await fetch(clean + "/api/labels?token=" + encodeURIComponent(secret));
-				if (!labResponse.ok) return;
-				const labBytes = await labResponse.arrayBuffer();
+				// The light description first: its sha256 gates the heavy grid
+				// fetch, so a view-only rev change never re-uploads the labels.
+				const labMetaResponse = await fetch(clean + "/api/labels.json?token=" + encodeURIComponent(secret));
+				if (labMetaResponse.status === 401) {
+					refreshToken();
+					return;
+				}
+				if (!labMetaResponse.ok) return;
+				const labDoc = await labMetaResponse.json();
 				// A reconnect while the fetches were in flight: the new session
 				// owns the renderer now, so this stale state is dropped.
 				if (sessionGen.current !== gen) return;
-				// set_labels replaces the segment set, so the metadata goes after
-				// it — the same order as the connect flow.
-				view.set_labels(new Uint32Array(info.dims), new Uint8Array(labBytes));
+				let gridUploaded = false;
+				if (labDoc.sha256 !== labelsShaRef.current) {
+					const labResponse = await fetch(clean + "/api/labels?token=" + encodeURIComponent(secret));
+					if (!labResponse.ok) return;
+					const labBytes = await labResponse.arrayBuffer();
+					if (sessionGen.current !== gen) return;
+					view.set_labels(new Uint32Array(info.dims), new Uint8Array(labBytes));
+					labelsShaRef.current = labDoc.sha256;
+					gridUploaded = true;
+				}
 				const items = (st.segments && st.segments.items) || [];
-				for (const seg of items) {
-					try {
-						view.set_segment(
-							seg.label,
-							seg.name || "Segment " + seg.label,
-							new Uint8Array(seg.color || [230, 85, 75]),
-							seg.visible !== false,
-							seg.opacity != null ? seg.opacity : 0.5
-						);
-					} catch (segErr) {
-						/* an empty segment (its label is absent from the grid) is
-						   skipped, so one bad segment cannot disable the overlay */
+				// set_labels resets the segment set, so the metadata is re-applied
+				// after a grid upload even when its own signature did not change;
+				// otherwise the signature gates it (colour/visibility/opacity can
+				// change without the grid changing).
+				const sig = JSON.stringify(items);
+				if (gridUploaded || sig !== segmentsSigRef.current) {
+					for (const seg of items) {
+						try {
+							view.set_segment(
+								seg.label,
+								seg.name || "Segment " + seg.label,
+								new Uint8Array(seg.color || [230, 85, 75]),
+								seg.visible !== false,
+								seg.opacity != null ? seg.opacity : 0.5
+							);
+						} catch (segErr) {
+							/* an empty segment (its label is absent from the grid) is
+							   skipped, so one bad segment cannot disable the overlay */
+						}
 					}
+					segmentsSigRef.current = sig;
 				}
 				const ov = st.overlays || {};
 				const shown = ov.segments_shown !== false && items.length > 0;
@@ -649,10 +677,13 @@ window.__ModuleLoader__.load({
 				draftRef.current = null;
 				annotationsRef.current = [];
 				setAnnotations([]);
-				// A new session starts from its own state: the old revision and
-				// plane must not leak into the live poll (36.1-b).
+				// A new session starts from its own state: the old revision,
+				// plane, grid hash and segment signature must not leak into the
+				// live poll (36.1-b).
 				revRef.current = null;
 				planeRef.current = "axial";
+				labelsShaRef.current = null;
+				segmentsSigRef.current = null;
 				setStatus("loading the renderer…");
 				try {
 					const wasm = await loadWasm(clean);
@@ -740,10 +771,15 @@ window.__ModuleLoader__.load({
 						setOverlayShown(shown);
 						setOverlayStyle(style);
 						setOverlayFill(fillOpacity);
+						// Baseline the grid hash and the segment signature so the
+						// first poll does not re-upload what connect just applied
+						// (36.1-b). If this or the labels failed, the refs stay
+						// null and the first poll applies the host state in full.
+						const labDoc = await take("/api/labels.json", "json");
+						labelsShaRef.current = labDoc.sha256;
+						segmentsSigRef.current = JSON.stringify(items);
 						// The revision whose segments/overlay connect just applied:
-						// the live poll starts from here (36.1-b). If the state or
-						// the labels failed, revRef stays null and the first poll
-						// applies the host state in full.
+						// the live poll starts from here (36.1-b).
 						if (typeof st.rev === "number") revRef.current = st.rev;
 					} catch (labErr) {
 						/* no segmentation or host state: the overlay stays off */

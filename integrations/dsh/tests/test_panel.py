@@ -205,8 +205,10 @@ def test_the_poll_timer_syncs_the_host_state_and_keeps_the_annotations_cadence()
 
     The panel reads /api/state every 500 ms and applies a changed rev without
     a reconnect; the annotations keep their 5 s cadence on the same timer.
-    The session generation stops a reconnect's old loop, and an unmount bumps
-    it so an in-flight fetch cannot apply to a page that is gone.
+    The heavy label-grid fetch is gated behind the light /api/labels.json
+    sha256, so a view-only change never re-uploads the grid. The session
+    generation stops a reconnect's old loop, and an unmount bumps it so an
+    in-flight fetch cannot apply to a page that is gone.
     """
     # covers 36.1-b, 36.1-c
     text = BUNDLE.read_text(encoding="utf-8")
@@ -221,6 +223,19 @@ def test_the_poll_timer_syncs_the_host_state_and_keeps_the_annotations_cadence()
 
     assert 'fetch(clean + "/api/state?token="' in sync, "the sync does not read the host state with the token"
     assert 'fetch(clean + "/api/labels?token="' in sync, "the sync does not re-fetch the label grid"
+    # The heavy grid fetch is gated behind the light /api/labels.json sha256: a
+    # view-only rev change (a scroll, a window, a plane) must NOT re-upload the
+    # grid. If the gate is removed these assertions fail (the branch is gone).
+    assert 'fetch(clean + "/api/labels.json?token="' in sync, "the sync does not read the light label description"
+    assert sync.index("/api/labels.json?token=") < sync.index("/api/labels?token="), (
+        "the heavy grid fetch is not preceded by the light description"
+    )
+    assert "if (labDoc.sha256 !== labelsShaRef.current) {" in sync, "the grid fetch is not gated by the sha256"
+    gate = sync[sync.index("if (labDoc.sha256 !== labelsShaRef.current) {") :]
+    gate = gate[: gate.index("const items =")]
+    assert 'fetch(clean + "/api/labels?token="' in gate, "the heavy grid fetch is outside the sha gate"
+    assert "view.set_labels(" in gate, "set_labels is outside the sha gate (a view-only change re-uploads the grid)"
+    assert "labelsShaRef.current = labDoc.sha256" in gate, "the grid hash is not recorded after the upload"
     assert "/api/volume" not in sync, "the sync re-fetches the voxels (they are taken once)"
     assert "loadWasm" not in sync, "the sync reconnects the renderer instead of updating it"
     assert "FerrumView.create" not in sync, "the sync recreates the view instead of updating it"
@@ -228,6 +243,7 @@ def test_the_poll_timer_syncs_the_host_state_and_keeps_the_annotations_cadence()
     assert "sessionGen.current !== gen" in sync, "an in-flight sync is not dropped after a reconnect"
     # A 401 goes through the existing token-refresh path, not a blank panel.
     assert "stateResponse.status === 401" in sync, "the sync does not recognise a refused token"
+    assert "labMetaResponse.status === 401" in sync, "the label description does not recognise a refused token"
     assert "refreshToken()" in sync, "a refused token does not trigger the refresh path"
     # The revision is committed only after the renderer took the state, so a
     # failed apply retries on the next tick instead of being skipped.
@@ -247,6 +263,15 @@ def test_the_poll_timer_syncs_the_host_state_and_keeps_the_annotations_cadence()
     assert "windowRef.current = { center: header.value_range[0], width: header.value_range[1] }" in connect, (
         "connect does not baseline the window it set"
     )
+    # Connect baselines the grid hash and the segment signature so the first
+    # poll does not re-upload what connect just applied; a reconnect resets them.
+    assert 'take("/api/labels.json", "json")' in connect, "connect does not read the grid hash to baseline it"
+    assert "labelsShaRef.current = labDoc.sha256" in connect, "connect does not baseline the grid hash"
+    assert "segmentsSigRef.current = JSON.stringify(items)" in connect, (
+        "connect does not baseline the segment signature"
+    )
+    assert "labelsShaRef.current = null" in connect, "a reconnect keeps the old session's grid hash"
+    assert "segmentsSigRef.current = null" in connect, "a reconnect keeps the old session's segment signature"
 
     # Unmount stops the timer and invalidates an in-flight sync.
     unmount = text[text.index("React.useEffect(() => () => {") :]
@@ -259,11 +284,12 @@ def test_a_changed_revision_reaches_the_renderer_and_the_camera_stays_local():
     """36.1-b: what a changed rev applies, and what it must not.
 
     The label grid, the segment metadata, the overlay and the view fields
-    reach the local renderer without a reconnect. Each view field is applied
-    only when it differs from the panel's own value (28.2-a: the person's
-    next input wins, the echo of a pushed input is a no-op). The camera is
-    not synced — orbit/zoom stay local until 37.2 — and the sync pushes
-    nothing back, so it cannot feed its own echo.
+    reach the local renderer without a reconnect. The grid re-upload is gated
+    by its sha256 and the segment metadata by a cheap signature. Each view
+    field is applied only when it differs from the panel's own value (28.2-a:
+    the person's next input wins, the echo of a pushed input is a no-op). The
+    camera is not synced — orbit/zoom stay local until 37.2 — and the sync
+    pushes nothing back, so it cannot feed its own echo.
     """
     # covers 36.1-b
     text = BUNDLE.read_text(encoding="utf-8")
@@ -275,6 +301,16 @@ def test_a_changed_revision_reaches_the_renderer_and_the_camera_stays_local():
     assert "for (const seg of items)" in sync, "the segment metadata is not walked"
     assert "view.set_segment(" in sync, "the segments do not reach the renderer"
     assert "catch (segErr)" in sync, "one bad segment can disable the whole overlay"
+    # The metadata is gated by a cheap signature and re-applied after a grid
+    # upload (set_labels resets the set) even when the signature is unchanged.
+    assert "const sig = JSON.stringify(items)" in sync, "the segment metadata has no cheap signature"
+    assert "if (gridUploaded || sig !== segmentsSigRef.current) {" in sync, (
+        "the metadata is not gated by its signature / the grid-upload flag"
+    )
+    meta = sync[sync.index("if (gridUploaded || sig !== segmentsSigRef.current) {") :]
+    meta = meta[: meta.index("const ov =")]
+    assert "view.set_segment(" in meta, "set_segment is outside the metadata gate"
+    assert "segmentsSigRef.current = sig" in meta, "the signature is not recorded after the metadata apply"
     assert "view.set_overlay(shown, fillOpacity, style)" in sync, "the overlay display is not applied"
     assert "overlayRef.current = { shown, fill: fillOpacity, style }" in sync, "the overlay ref is not kept in step"
     for setter in ("setOverlayShown(shown)", "setOverlayStyle(style)", "setOverlayFill(fillOpacity)"):
