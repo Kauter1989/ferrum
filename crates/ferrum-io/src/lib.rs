@@ -19,6 +19,7 @@ pub mod error;
 pub mod files;
 pub mod identifiers;
 pub mod lineage;
+pub mod narration;
 pub mod nifti;
 pub mod provenance;
 pub mod segments;
@@ -37,6 +38,7 @@ pub use dicom::DicomRepository;
 pub use engine_inputs::EngineInput;
 pub use error::IoError;
 pub use identifiers::{read_patient_identifiers, read_patient_identifiers_of_files};
+pub use narration::{step_from_json, step_to_json, NarrationStep, NARRATION_FORMAT};
 pub use nifti::{read_label_nifti, read_nifti, write_label_nifti, write_nifti, NiftiRepository};
 pub use segments::{read_segments, segments_from_json, segments_json, write_segments};
 pub use view_state::{

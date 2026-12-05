@@ -104,6 +104,11 @@ fn session(agent: &Agent, ws: &str, src: &Path) -> Vec<Value> {
         ("view volume", json!({ "workspace": ws, "mode": "isosurface", "threshold": 200, "size": 64 })),
         ("view state", json!({ "workspace": ws })),
         ("view events", json!({ "workspace": ws })),
+        // covers 36.4-a — the narration text is agent-authored facts/reasoning
+        (
+            "demo narrate",
+            json!({ "workspace": ws, "text": "selecting the lung window for the demo", "phase": "select", "view_target": { "plane": "axial", "slice_index": 3 }, "segment": 1 }),
+        ),
         ("probe", json!({ "workspace": ws, "point": { "voxel": [8, 8, 3] } })),
         ("stats", json!({ "workspace": ws, "sphere": { "center": { "voxel": [8, 8, 3] }, "radius_mm": 3 } })),
         ("profile", json!({ "workspace": ws, "from": { "voxel": [0, 8, 3] }, "to": { "voxel": [15, 8, 3] } })),
@@ -165,6 +170,8 @@ fn outputs_contain_no_identifiers() {
     clean["provenance"]["params"] = Value::Null;
     scan_text("envelope of view set", &clean.to_string(), &mut found);
     scan_text("view.json", &std::fs::read_to_string(ws.join("view.json")).unwrap(), &mut found);
+    // demo narrate (Stage 36): the artifact carries the agent's commentary only
+    scan_text("narration.jsonl", &std::fs::read_to_string(ws.join("narration.jsonl")).unwrap(), &mut found);
     assert!(found.is_empty(), "identifiers leaked: {found:#?}");
 
     // with the operator's consent, dates and accession numbers may be shared

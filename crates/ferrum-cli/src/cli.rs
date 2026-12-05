@@ -122,6 +122,9 @@ pub enum Command {
     /// Proposed items and review decisions.
     #[command(subcommand)]
     Review(Review),
+    /// Demo session commentary (Stage 36).
+    #[command(subcommand)]
+    Demo(Demo),
     /// Runs any command with JSON parameters (as the MCP server will).
     Run {
         /// Command name, e.g. "view slice".
@@ -323,6 +326,27 @@ pub enum View {
         ocr: bool,
         #[command(flatten)]
         display: SegmentDisplay,
+    },
+}
+
+/// `demo …`.
+#[derive(Debug, Subcommand)]
+pub enum Demo {
+    /// Appends one narration step for the panel feed (ferrum-narration/1).
+    Narrate {
+        #[command(flatten)]
+        ws: Ws,
+        /// The commentary: facts and reasoning, no patient identifiers.
+        text: String,
+        /// Demo phase (select/detect/refine/measure/report; default: step).
+        #[arg(long)]
+        phase: Option<String>,
+        /// What the step refers to in the view, as a JSON object.
+        #[arg(long)]
+        view_target: Option<String>,
+        /// Segment label the step refers to.
+        #[arg(long)]
+        segment: Option<u64>,
     },
 }
 
@@ -965,6 +989,7 @@ impl Command {
                     )
                 }
             },
+            Command::Demo(d) => demo_call(d)?,
             Command::Run { command, params } => {
                 let p: Value = serde_json::from_str(params).map_err(|e| format!("--params: {e}"))?;
                 (command.clone(), p)
@@ -1095,6 +1120,30 @@ fn annotate_call(a: &Annotate) -> Result<(String, Value), String> {
             ]),
         ),
     })
+}
+
+fn demo_call(d: &Demo) -> Result<(String, Value), String> {
+    let Demo::Narrate { ws: w, text, phase, view_target, segment } = d;
+    let target = match view_target {
+        Some(s) => {
+            let v: Value = serde_json::from_str(s).map_err(|e| format!("--view-target: {e}"))?;
+            if !v.is_object() {
+                return Err("--view-target must be a JSON object".into());
+            }
+            Some(v)
+        }
+        None => None,
+    };
+    Ok((
+        "demo narrate".into(),
+        object(vec![
+            ws(w),
+            ("text", Some(json!(text))),
+            ("phase", some(phase.clone())),
+            ("view_target", target),
+            ("segment", some(*segment)),
+        ]),
+    ))
 }
 
 fn flag(on: bool) -> Option<Value> {
@@ -1348,6 +1397,47 @@ mod tests {
         assert_eq!(params["lineage"], json!(true));
         let (_, plain) = call(&["ferrum-cli", "export", "bundle", "-w", "ws"]);
         assert!(plain.get("lineage").is_none(), "no lineage unless asked");
+    }
+
+    // covers 36.4-a — CLI = MCP: the demo subcommand becomes the same JSON params
+    #[test]
+    fn demo_narrate_becomes_parameters() {
+        let call = |args: &[&str]| Cli::try_parse_from(args).unwrap().command.to_call().unwrap();
+        let (name, p) = call(&[
+            "ferrum-cli",
+            "demo",
+            "narrate",
+            "-w",
+            "ws",
+            "a 4 mm focus in the right upper lobe",
+            "--phase",
+            "detect",
+            "--view-target",
+            r#"{"plane":"axial","slice_index":12}"#,
+            "--segment",
+            "3",
+        ]);
+        assert_eq!(name, "demo narrate");
+        assert_eq!(p["text"], "a 4 mm focus in the right upper lobe");
+        assert_eq!(p["phase"], "detect");
+        assert_eq!(p["view_target"], json!({ "plane": "axial", "slice_index": 12 }));
+        assert_eq!(p["segment"], json!(3));
+        let (_, plain) = call(&["ferrum-cli", "demo", "narrate", "-w", "ws", "opening the study"]);
+        assert!(
+            plain.get("phase").is_none() && plain.get("view_target").is_none() && plain.get("segment").is_none(),
+            "nothing is sent unasked"
+        );
+        assert!(Cli::try_parse_from(["ferrum-cli", "demo", "narrate", "-w", "ws"]).is_err(), "the text is required");
+        let bad = Cli::try_parse_from(["ferrum-cli", "demo", "narrate", "-w", "ws", "x", "--view-target", "[1]"])
+            .unwrap()
+            .command
+            .to_call();
+        assert!(bad.is_err(), "a non-object view target is refused");
+        let bad = Cli::try_parse_from(["ferrum-cli", "demo", "narrate", "-w", "ws", "x", "--view-target", "{"])
+            .unwrap()
+            .command
+            .to_call();
+        assert!(bad.is_err(), "malformed JSON is refused");
     }
 
     // covers 32.4-a — CLI = MCP: the pacs subcommands become the same JSON params
