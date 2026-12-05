@@ -237,3 +237,44 @@ fn a_mask_region_at_the_edge_masks_to_the_border() {
     assert_eq!(env["ok"], false);
     assert_eq!(env["error"]["code"], "out_of_volume");
 }
+
+#[test]
+fn export_report_key_images_mask_burned_in_identifiers() {
+    // covers 39.2-a, 31.3-c (B1): the report's key images reuse the view path's
+    // Clean Pixel Data mask, so a flagged source never exports burned-in text.
+    let f = fixture(true, Some("YES"));
+    let seg = f.agent.run(
+        "segment threshold",
+        &json!({ "workspace": f.ws, "seed": { "voxel": [10, 5, 1] }, "min": 20000, "max": 40000, "name": "Lesion" }),
+    );
+    assert_eq!(seg["ok"], true, "{seg:#}");
+    let env = f.agent.run("export report", &json!({ "workspace": f.ws, "formats": ["json", "html"] }));
+    assert_eq!(env["ok"], true, "{env:#}");
+    assert!(env["warnings"].to_string().contains("burned-in"), "the mask is reported: {env:#}");
+    let dir = Path::new(&f.ws).join("export/report");
+    let (_, _, px) = pixels(dir.join("key-1.png").to_str().unwrap());
+    // the conservative whole-volume mask replaces the burned-in text with the
+    // fill; only the thin segment outline (FERRUM-authored) differs from it
+    let first = &px[0..3];
+    let total = px.len() / 3;
+    let fill = px.chunks(3).filter(|p| *p == first).count();
+    assert!(fill * 10 > total * 9, "the burned-in text is masked: {fill}/{total} pixels are the fill");
+    let doc: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("report.json")).unwrap()).unwrap();
+    let mask = &doc["rows"][0]["key_image"]["mask"];
+    assert_eq!(mask["applied"], true);
+    assert_eq!(mask["source"], "burned_in");
+
+    // an unflagged study is not masked: the key image keeps the gradient + text
+    let g = fixture(true, Some("NO"));
+    g.agent.run(
+        "segment threshold",
+        &json!({ "workspace": g.ws, "seed": { "voxel": [10, 5, 1] }, "min": 20000, "max": 40000, "name": "Lesion" }),
+    );
+    let env2 = g.agent.run("export report", &json!({ "workspace": g.ws, "formats": ["json"] }));
+    assert_eq!(env2["ok"], true, "{env2:#}");
+    let dir2 = Path::new(&g.ws).join("export/report");
+    let (_, _, px2) = pixels(dir2.join("key-1.png").to_str().unwrap());
+    assert!(px2.chunks(3).any(|p| p != &px2[0..3]), "an unflagged key image is not a uniform fill");
+    let doc2: Value = serde_json::from_str(&std::fs::read_to_string(dir2.join("report.json")).unwrap()).unwrap();
+    assert_eq!(doc2["rows"][0]["key_image"]["mask"]["applied"], false);
+}

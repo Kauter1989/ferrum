@@ -119,6 +119,9 @@ pub enum Command {
     /// Segments.
     #[command(subcommand)]
     Segment(Segment),
+    /// Metrics table: every segment × feature in one table (Stage 39).
+    #[command(subcommand)]
+    Metrics(MetricsCmd),
     /// Proposed items and review decisions.
     #[command(subcommand)]
     Review(Review),
@@ -459,6 +462,50 @@ pub enum Export {
         /// segment metadata, Stage 33) into the bundle.
         #[arg(long)]
         lineage: bool,
+    },
+    /// Human-readable physician report of the metrics table (Stage 39):
+    /// export/report/ with a de-identified header, the table, a facts-only
+    /// narrative, key images and a disclaimer; no category, stage or diagnosis.
+    Report {
+        #[command(flatten)]
+        ws: Ws,
+        /// Output formats: html, md, json (repeatable; default html+json).
+        #[arg(long = "format", value_parser = ["html", "md", "json"])]
+        formats: Vec<String>,
+        /// Segment labels (repeatable; default: every segment).
+        #[arg(long = "segment")]
+        segments: Vec<u64>,
+        /// Which features: quick or clinical (default clinical).
+        #[arg(long)]
+        profile: Option<String>,
+        /// Report title (default "FERRUM metrics report").
+        #[arg(long)]
+        title: Option<String>,
+        /// Also report the solid share at or above this value (e.g. HU); a measurement.
+        #[arg(long, allow_hyphen_values = true)]
+        solid_min: Option<f64>,
+        /// Lung/pleura segment label: the distance to its surface is reported.
+        #[arg(long)]
+        to: Option<u64>,
+    },
+}
+
+/// `metrics …` — the aggregate table (Stage 39).
+#[derive(Debug, Subcommand)]
+pub enum MetricsCmd {
+    /// Every selected segment × the profile's features in one table (JSON or CSV).
+    Table {
+        #[command(flatten)]
+        ws: Ws,
+        /// Segment labels (repeatable; default: every segment).
+        #[arg(long = "segment")]
+        segments: Vec<u64>,
+        /// Which features: quick or clinical (default clinical).
+        #[arg(long)]
+        profile: Option<String>,
+        /// Output serialization: json (default) or csv.
+        #[arg(long, value_parser = ["json", "csv"])]
+        format: Option<String>,
     },
 }
 
@@ -952,16 +999,8 @@ impl Command {
                     ("samples", some(*samples)),
                 ],
             ),
-            Command::Export(Export::Bundle { ws: w, formats, deidentify, deid_options, lineage }) => call(
-                "export bundle",
-                vec![
-                    ws(w),
-                    ("formats", (!formats.is_empty()).then(|| json!(formats))),
-                    ("deidentify", deidentify.as_ref().map(|d| json!(d))),
-                    ("deid_options", (!deid_options.is_empty()).then(|| json!(deid_options))),
-                    ("lineage", flag(*lineage)),
-                ],
-            ),
+            Command::Export(e) => export_call(e),
+            Command::Metrics(m) => metrics_call(m),
             Command::Pacs(p) => match p {
                 Pacs::Query { url } => call("pacs query", vec![("url", Some(json!(url)))]),
                 Pacs::Retrieve { ws: w, url, series } => {
@@ -1038,6 +1077,49 @@ impl Command {
             Command::Mcp { workspace_root } => ("mcp".to_owned(), json!({ "workspace_root": workspace_root })),
             Command::Gpu(_) => return Err("gpu commands are run by main, not the agent".into()),
         })
+    }
+}
+
+/// `export …` becomes the command name and JSON parameters.
+fn export_call(e: &Export) -> (String, Value) {
+    match e {
+        Export::Bundle { ws: w, formats, deidentify, deid_options, lineage } => (
+            "export bundle".into(),
+            object(vec![
+                ws(w),
+                ("formats", (!formats.is_empty()).then(|| json!(formats))),
+                ("deidentify", deidentify.as_ref().map(|d| json!(d))),
+                ("deid_options", (!deid_options.is_empty()).then(|| json!(deid_options))),
+                ("lineage", flag(*lineage)),
+            ]),
+        ),
+        Export::Report { ws: w, formats, segments, profile, title, solid_min, to } => (
+            "export report".into(),
+            object(vec![
+                ws(w),
+                ("formats", (!formats.is_empty()).then(|| json!(formats))),
+                ("segments", (!segments.is_empty()).then(|| json!(segments))),
+                ("profile", some(profile.clone())),
+                ("title", some(title.clone())),
+                ("solid_min", some(*solid_min)),
+                ("to", some(*to)),
+            ]),
+        ),
+    }
+}
+
+/// `metrics …` becomes the command name and JSON parameters.
+fn metrics_call(m: &MetricsCmd) -> (String, Value) {
+    match m {
+        MetricsCmd::Table { ws: w, segments, profile, format } => (
+            "metrics table".into(),
+            object(vec![
+                ws(w),
+                ("segments", (!segments.is_empty()).then(|| json!(segments))),
+                ("profile", some(profile.clone())),
+                ("format", some(format.clone())),
+            ]),
+        ),
     }
 }
 
@@ -1600,6 +1682,74 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    // covers 39.1-a, 39.2-a — CLI = MCP: the table and report become the same JSON params
+    #[test]
+    fn metrics_table_and_export_report_flags_become_parameters() {
+        let call = |args: &[&str]| Cli::try_parse_from(args).unwrap().command.to_call().unwrap();
+        let (name, p) = call(&[
+            "ferrum-cli",
+            "metrics",
+            "table",
+            "-w",
+            "ws",
+            "--segment",
+            "1",
+            "--segment",
+            "2",
+            "--profile",
+            "quick",
+            "--format",
+            "csv",
+        ]);
+        assert_eq!(name, "metrics table");
+        assert_eq!(p["segments"], json!([1, 2]));
+        assert_eq!((p["profile"].as_str(), p["format"].as_str()), (Some("quick"), Some("csv")));
+        let (_, plain) = call(&["ferrum-cli", "metrics", "table", "-w", "ws"]);
+        assert!(
+            plain.get("segments").is_none() && plain.get("profile").is_none() && plain.get("format").is_none(),
+            "nothing is sent unasked"
+        );
+        assert!(
+            Cli::try_parse_from(["ferrum-cli", "metrics", "table", "-w", "ws", "--format", "xlsx"]).is_err(),
+            "an unknown format is refused"
+        );
+        let (name, p) = call(&[
+            "ferrum-cli",
+            "export",
+            "report",
+            "-w",
+            "ws",
+            "--format",
+            "md",
+            "--format",
+            "json",
+            "--segment",
+            "1",
+            "--profile",
+            "clinical",
+            "--title",
+            "T",
+            "--solid-min",
+            "350",
+            "--to",
+            "2",
+        ]);
+        assert_eq!(name, "export report");
+        assert_eq!(p["formats"], json!(["md", "json"]));
+        assert_eq!(p["segments"], json!([1]));
+        assert_eq!((p["profile"].as_str(), p["title"].as_str()), (Some("clinical"), Some("T")));
+        assert_eq!((p["solid_min"].as_f64(), p["to"].as_u64()), (Some(350.0), Some(2)));
+        let (_, plain) = call(&["ferrum-cli", "export", "report", "-w", "ws"]);
+        assert!(
+            plain.get("formats").is_none() && plain.get("segments").is_none() && plain.get("to").is_none(),
+            "nothing is sent unasked"
+        );
+        assert!(
+            Cli::try_parse_from(["ferrum-cli", "export", "report", "-w", "ws", "--format", "pdf"]).is_err(),
+            "an unknown format is refused"
+        );
     }
 
     #[test]
