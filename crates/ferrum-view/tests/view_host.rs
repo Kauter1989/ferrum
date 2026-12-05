@@ -1024,6 +1024,33 @@ fn the_narration_feed_is_guarded_by_the_token() {
     assert_eq!(cors(&format!("{}/api/narration", server.url())), None);
 }
 
+// covers 36.1-b / 37.1-g — a cross-origin harness panel (the DSH plugin)
+// preflights its `POST /api/input` with OPTIONS, which carries no token. The
+// host must grant CORS on the preflight or the browser blocks the controls.
+#[test]
+fn the_cors_preflight_grants_cross_origin_controls() {
+    let f = fixture(false);
+    let server = open(&f);
+    let response = agent().options(&format!("{}/api/input", server.url())).call().unwrap();
+    assert_eq!(response.status().as_u16(), 204, "the preflight is granted without a token");
+    let h = response.headers();
+    assert_eq!(h.get("access-control-allow-origin").and_then(|v| v.to_str().ok()), Some("*"));
+    assert!(
+        h.get("access-control-allow-methods").and_then(|v| v.to_str().ok()).unwrap_or("").contains("POST"),
+        "the grant allows the control POST"
+    );
+    assert!(
+        h.get("access-control-allow-headers").and_then(|v| v.to_str().ok()).unwrap_or("").contains("Content-Type"),
+        "the grant allows the JSON content type"
+    );
+    // The preflight exposes no study data; a real POST still needs the token.
+    let (status, _) = post(&format!("{}/api/input", server.url()), "{}");
+    assert_eq!(status, 401);
+    // A non-API route is not opened by the preflight grant.
+    let other = agent().options(&format!("{}/", server.url())).call().unwrap();
+    assert_ne!(other.status().as_u16(), 204);
+}
+
 // covers 29.1-a — the volume frame is the 3D view at the fixed size, its
 // sidecar a projection (camera + pick-ray), and a probe resolves through it.
 #[test]

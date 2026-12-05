@@ -137,6 +137,26 @@ impl Host {
                 return;
             }
         }
+        // A cross-origin harness panel (the DSH plugin) preflights its
+        // `POST /api/input` with OPTIONS, which carries no token. Answer the
+        // preflight with the CORS grant before the token gate: it exposes no
+        // study data, and without it the browser blocks the panel's controls.
+        if method == Method::Options && (url.starts_with("/api/") || url.starts_with("/panel/")) {
+            self.respond(
+                request,
+                Reply {
+                    status: StatusCode(204),
+                    content_type: "",
+                    headers: vec![
+                        ("Access-Control-Allow-Methods".into(), "GET, POST, OPTIONS".into()),
+                        ("Access-Control-Allow-Headers".into(), "Content-Type, Authorization".into()),
+                        ("Access-Control-Max-Age".into(), "600".into()),
+                    ],
+                    body: Vec::new(),
+                },
+            );
+            return;
+        }
         // The panel module is public code, not data: a browser imports it as a
         // module and cannot append the token to that request, so it is served
         // without one. Everything that carries a study stays behind the token.
